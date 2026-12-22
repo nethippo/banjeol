@@ -1,0 +1,10 @@
+/build/
+__pycache__/
+*.pyc
+.DS_Store
+# Keep locally derived datasets and experiment output private pending distribution review.
+/data/lexicon.tsv
+/data/guards.txt
+/data/conversation-*.txt
+/tests/wiki.tsv
+/results/

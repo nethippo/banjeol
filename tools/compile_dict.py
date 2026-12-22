@@ -1,0 +1,124 @@
+"""Compile a deterministic, byte-sorted Korean form index. No runtime Python dependency."""
+import argparse
+from collections import defaultdict
+import hashlib
+from pathlib import Path
+import re
+import struct
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / 'data'
+PROTECT = set('걸었다 들었다 나는 내가 네가 제가 누가 나가 너가 저가 보고 작고 역사가 고양이 만화가 종이 경제가 물이 연구가 에게 까지'.split())
+HADA = '했다 했습니다 했어요 했고 했지만 했다고 했으면 한다 합니다 하고 하면 해서 해요 해도 하는 한 하였다 하였습니다 했는데 해봤다 하겠어요 해봐요 하세요 하겠습니다 하시다 했네요 하면서 하니'.split()
+
+def final(w):
+    return (ord(w[-1]) - 0xac00) % 28
+
+def inflect(word, tags, forms):
+    """Only use observed dictionary variants for vowel alternations."""
+    if tags.intersection({'명사','대명사'}):
+        for particle in ('이을' if final(word) else '가를'):
+            yield word + particle
+    if not (word.endswith('다') and len(word) > 1 and tags.intersection({'동사','형용사'})):
+        return
+    stem = word[:-1]
+    closed = final(stem)
+    bare = stem[:-1] + chr(ord(stem[-1])-8) if closed == 8 else stem
+    for tail in ('고','게','지','지만','거나'):
+        yield stem + tail
+    if closed in (0,8):
+        yield bare[:-1] + chr(ord(bare[-1])+17) + '니다'
+        if '동사' in tags:
+            yield bare[:-1] + chr(ord(bare[-1])+4) + '다'
+    else:
+        yield stem + '습니다'
+        if '동사' in tags:
+            yield stem + '는다'
+    if '동사' in tags:
+        yield bare + '는'
+    for form in forms:
+        if not form:
+            continue
+        if form.endswith('니') and len(form)>1:
+            base = stem if closed == 8 else form[:-1]
+            yield base + '면'
+            yield base + '니까'
+            if '형용사' in tags and not stem.endswith(('있','없')):
+                if base == stem+'으':
+                    yield stem+'은'
+                elif len(base)>1 and not final(base) and not base.endswith('지'):
+                    yield base[:-1]+chr(ord(base[-1])+4)
+        elif not final(form) and (ord(form[-1])-0xac00)//28%21 in (0,1,3,4,5,6,9,10,14):
+            for tail in ('요','서','도'):
+                yield form+tail
+            past = form[:-1]+chr(ord(form[-1])+20)
+            for tail in ('다','고','지','지만','어요','습니다','다고','으면','는데'):
+                yield past+tail
+
+def candidates(source):
+    forms = defaultdict(set)
+    heads = set()
+    for row in source.read_text(encoding='utf8').splitlines():
+        word, tags, *rest = row.split('\t')
+        variants = rest[0] if rest else ''
+        if len(rest) > 1:
+            raise ValueError('invalid entry '+word)
+        if not re.fullmatch('[가-힣]+', word) or word in heads:
+            raise ValueError('invalid or duplicated headword '+word)
+        heads.add(word)
+        for surface in inflect(word, set(tags.split(',')), variants.split(',')):
+            forms[surface].add(word)
+    for line in (DATA/'rules.txt').read_text().splitlines():
+        if not line or line.startswith('#'):
+            continue
+        out, tails, bases = (s.strip() for s in line.split('|'))
+        for base in ([''] if bases=='-' else bases.split()):
+            lemma = base + ('' if out=='-' else out)
+            heads.add(lemma)
+            for tail in tails.split():
+                forms[base+tail].add(lemma)
+    pairs = {}
+    for word in (DATA/'pairs.txt').read_text().splitlines():
+        other = word+'하다'
+        if not {word,other} <= heads or word in pairs or other in pairs:
+            raise ValueError('invalid pair '+word)
+        pairs[word] = other
+        pairs[other] = word
+        for tail in HADA:
+            forms[word+tail].add(other)
+    return forms, heads, pairs
+
+def compile_dict(source, guards, output):
+    forms, heads, pairs = candidates(source)
+    protected = PROTECT | set(guards.read_text().splitlines()) | heads
+    mapping = {w:w for w in heads}
+    for word, choices in forms.items():
+        if word not in protected and len(choices)==1:
+            mapping[word] = next(iter(choices))
+    keys = sorted(mapping)
+    ids = {w:i for i,w in enumerate(keys)}
+    offsets, records = bytearray(), bytearray()
+    for word in keys:
+        lemma = mapping[word]
+        raw = word.encode()
+        if len(raw)>240 or not re.fullmatch('[가-힣]+', word):
+            raise ValueError('invalid key '+word)
+        offsets.extend(struct.pack('<I',len(records)))
+        records.extend(struct.pack('<IIB',ids[lemma],ids.get(pairs.get(lemma),0xffffffff),len(raw)))
+        records.extend(raw)
+    payload = offsets + records
+    checksum = 2166136261
+    for b in payload:
+        checksum = ((checksum ^ b)*16777619) & 0xffffffff
+    image = struct.pack('<4sIII',b'KOA1',len(keys),len(payload),checksum)+payload
+    output.write_bytes(image)
+    print('heads',len(heads),'keys',len(keys),'pairs',len(pairs)//2,'bytes',len(image),
+          'sha256',hashlib.sha256(image).hexdigest())
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('output', type=Path)
+    p.add_argument('--source', type=Path, default=DATA/'seed.tsv')
+    p.add_argument('--guards', type=Path, default=DATA/'seed-guards.txt')
+    a = p.parse_args()
+    compile_dict(a.source,a.guards,a.output)

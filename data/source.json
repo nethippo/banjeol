@@ -1,0 +1,19 @@
+{
+  "date": "20260605",
+  "sha256": "18db8741d78dfb40fefee86c0d6c6192ebabc496dcb162065fde60c4fa21325e",
+  "total": 436578,
+  "counts": {
+    "other spelling": 118,
+    "multiword": 74331,
+    "bound": 1541,
+    "included": 344133,
+    "품사 없음": 7430,
+    "조사": 166,
+    "redirect or unclear": 8115,
+    "의존 명사": 721,
+    "보조 형용사": 11,
+    "보조 동사": 6,
+    "의존 명사/조사": 4,
+    "보조 동사/보조 형용사": 2
+  }
+}

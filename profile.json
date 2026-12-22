@@ -1,0 +1,25 @@
+{
+  "abi": 1,
+  "format": "KOA1",
+  "redis": "8.9.241 (dce0c76d)",
+  "redisearch": "024cf2f5133f93ce50c035915d0467b724dffdad",
+  "arch": "linux/arm64",
+  "derivation_pairs": 19,
+  "project": "banjeol",
+  "profiles": {
+    "bundled": {
+      "heads": 1496,
+      "keys": 8183,
+      "image_bytes": 190764,
+      "fingerprint": "e12b5abd",
+      "sha256": "d9ad314a6c5cc079cd810c969d72121cea40051c2eb91490a9f0f6494aaf2c09"
+    },
+    "local": {
+      "heads": 12000,
+      "keys": 128672,
+      "image_bytes": 3317139,
+      "fingerprint": "c8a356a4",
+      "sha256": "d77d83207b7a16657d653a282311a22e92f64e1212fa3f233135324f722eb0cf"
+    }
+  }
+}

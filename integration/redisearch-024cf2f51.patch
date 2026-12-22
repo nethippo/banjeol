@@ -1,0 +1,619 @@
+diff --git a/src/aggregate/aggregate_request.c b/src/aggregate/aggregate_request.c
+index d581499c7..02bdca675 100644
+--- a/src/aggregate/aggregate_request.c
++++ b/src/aggregate/aggregate_request.c
+@@ -48,6 +48,7 @@
+ #include "hiredis/sds.h"
+ #include "hybrid/hybrid_cursor_mappings.h"
+ #include "language.h"
++#include "ko-banjeol.h"
+ #include "numeric_filter_ffi.h"
+ #include "param.h"
+ #include "pipeline/pipeline.h"
+@@ -1699,6 +1700,12 @@ int AREQ_ApplyContext(AREQ *req, RedisSearchCtx *sctx, QueryError *status) {
+     return REDISMODULE_ERR;
+   }
+
++  if ((opts->language == RS_LANG_KOREAN) != (index->rule->lang_default == RS_LANG_KOREAN) ||
++      (opts->language == RS_LANG_KOREAN && (!Korean_Ready() || opts->expanderName))) {
++    QueryError_SetError(status, QUERY_ERROR_CODE_INVAL,
++                        "Korean queries require a Korean index and the default expander");
++    return REDISMODULE_ERR;
++  }
+   const bool scorerDefaulted = !opts->scorerName;
+   if (opts->scorerName) {
+     if (Extensions_GetScoringFunction(NULL, opts->scorerName) == NULL) {
+@@ -1782,6 +1789,9 @@ int AREQ_ApplyContext(AREQ *req, RedisSearchCtx *sctx, QueryError *status) {
+     opts->flags &= ~Search_CanSkipRichResults;
+   }
+
++  if (opts->language == RS_LANG_KOREAN && Korean_Prepare(ast, status) != REDISMODULE_OK) {
++    return REDISMODULE_ERR;
++  }
+   if (applyGlobalFilters(opts, ast, sctx, dialectVersion, status) != REDISMODULE_OK) {
+     return REDISMODULE_ERR;
+   }
+diff --git a/src/config.c b/src/config.c
+index ff19fea1f..b3649b09b 100644
+--- a/src/config.c
++++ b/src/config.c
+@@ -7,6 +7,7 @@
+  * GNU Affero General Public License v3 (AGPLv3).
+ */
+ #include "config.h"
++#include "ko-banjeol.h"
+
+ #include <string.h>
+ #include <limits.h>
+@@ -2281,6 +2282,7 @@ size_t GetDefaultWorkerThreads(void) {
+ }
+
+ int RegisterModuleConfig_Local(RedisModuleCtx *ctx) {
++  RM_TRY(Korean_RegisterConfig(ctx))
+   // Numeric parameters
+   RM_TRY(
+     RedisModule_RegisterNumericConfig(
+diff --git a/src/document.c b/src/document.c
+index bb0444656..244a32b68 100644
+--- a/src/document.c
++++ b/src/document.c
+@@ -13,6 +13,7 @@
+ #include "byte_offsets_ffi.h"
+ #include "value_ffi.h"
+ #include "document.h"
++#include "ko-banjeol.h"
+ #include "rlookup_ffi.h"
+ #include "forward_index.h"
+ #include "numeric_range_tree.h"
+@@ -170,7 +171,9 @@ RSAddDocumentCtx *NewAddDocumentCtx(IndexSpec *sp, Document *doc) {
+     aCtx->fwIdx->smap = NULL;
+   }
+
+-  aCtx->tokenizer = GetTokenizer(doc->language, aCtx->fwIdx->stemmer, sp->stopwords);
++  aCtx->tokenizer = doc->language == RS_LANG_KOREAN
++                        ? NULL
++                        : GetTokenizer(doc->language, aCtx->fwIdx->stemmer, sp->stopwords);
+   return aCtx;
+ }
+
+@@ -359,6 +362,44 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
+         c = DocumentField_GetArrayValueCStr(field, &fl, i);
+       }
+       ForwardIndexTokenizerCtx_Init(&tokCtx, aCtx->fwIdx, c, curOffsetWriter, fs->ftId, fs->ftWeight);
++      if (aCtx->doc->language == RS_LANG_KOREAN) {
++        KoTerm term;
++        size_t cursor = 0;
++        int rc;
++        while ((rc = Korean_Next(c, fl, &cursor, 0, &term)) == KO_TERM) {
++          if (StopWordList_Contains(sctx->spec->stopwords, term.surface, term.length)) continue;
++          if (aCtx->totalTokens >= KO_MAX_TOKENS) {
++            rc = KO_LIMIT;
++            break;
++          }
++          Token tok = {.tok = term.surface, .tokLen = term.length, .raw = c + term.start,
++                       .rawLen = term.end - term.start, .pos = ++aCtx->totalTokens,
++                       .flags = Token_CopyRaw | Token_CopyStem};
++          char key[KO_PREFIX_LEN + KO_KEY_MAX + 1];
++          // An uninflected head already has a literal posting. A second copy
++          // would double the position vector for no additional information.
++          if (!(options & TOKENIZE_NOSTEM) && term.lemma_len &&
++              (term.length != term.lemma_len || memcmp(term.surface, term.lemma, term.length))) {
++            memcpy(key, KO_INFLECTED, KO_PREFIX_LEN);
++            memcpy(key + KO_PREFIX_LEN, term.lemma, term.lemma_len);
++            tok.stemLen = KO_PREFIX_LEN + term.lemma_len;
++            key[tok.stemLen] = 0;
++            tok.stem = key;
++          }
++          writeByteOffsets(&tokCtx, &tok);
++          forwardIndexTokenFunc(&tokCtx, &tok);
++        }
++        if (rc != KO_END) {
++          QueryError_SetError(status, QUERY_ERROR_CODE_INVAL, "Invalid or oversized Korean text");
++          return -1;
++        }
++        if (!fl && indexesEmpty) {
++          Token empty = {.tok = "", .raw = c, .pos = ++aCtx->totalTokens};
++          writeByteOffsets(&tokCtx, &empty);
++          forwardIndexTokenFunc(&tokCtx, &empty);
++        }
++        continue;
++      }
+       aCtx->tokenizer->Start(aCtx->tokenizer, (char *)c, fl, options);
+
+       Token tok = {0};
+@@ -383,7 +424,7 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
+       aCtx->tokenizer->ctx.lastOffset += multiTextOffsetDelta;
+     }
+     // Decrease the last increment
+-    aCtx->tokenizer->ctx.lastOffset -= multiTextOffsetDelta;
++    if (aCtx->tokenizer) aCtx->tokenizer->ctx.lastOffset -= multiTextOffsetDelta;
+     if (aCtx->byteOffsets) {
+       const uint32_t count = (uint32_t)VVW_GetCount(aCtx->offsetsWriter) - offsetsBefore;
+       RS_ASSERT(count == (curOffsetWriter ? aCtx->totalTokens - firstOffsetPos + 1 : 0));
+diff --git a/src/document_add.c b/src/document_add.c
+index e8bdceb47..9a33a7702 100644
+--- a/src/document_add.c
++++ b/src/document_add.c
+@@ -133,7 +133,7 @@ static int parseDocumentOptions(AddDocumentOptions *opts, ArgsCursor *ac, QueryE
+     size_t len;
+     const char *lang = RedisModule_StringPtrLen(opts->languageStr, &len);
+     opts->language = RSLanguage_Find(lang, len);
+-    if (opts->language == RS_LANG_UNSUPPORTED) {
++    if (opts->language == RS_LANG_UNSUPPORTED || opts->language == RS_LANG_KOREAN) {
+       QueryError_SetError(status, QUERY_ERROR_CODE_ADD_ARGS, "Unsupported language");
+       return REDISMODULE_ERR;
+     }
+diff --git a/src/ext/default.c b/src/ext/default.c
+index d58f40efd..826ba57f2 100644
+--- a/src/ext/default.c
++++ b/src/ext/default.c
+@@ -30,6 +30,7 @@
+ #include "field_spec.h"
+ #include "index_result_rs.h"
+ #include "language.h"
++#include "ko-banjeol.h"
+ #include "query_error.h"
+ #include "query_error_ffi.h"
+ #include "query_internal.h"
+@@ -588,6 +589,7 @@ static void expandCn(RSQueryExpanderCtx *ctx, RSToken *token) {
+  *
+  ******************************************************************************************/
+ int StemmerExpander(RSQueryExpanderCtx *ctx, RSToken *token) {
++  if (ctx->language == RS_LANG_KOREAN) return Korean_Expand(ctx, token);
+
+   // we store the stemmer as private data on the first call to expand
+   defaultExpanderCtx *dd = ctx->privdata;
+diff --git a/src/forward_index.c b/src/forward_index.c
+index 15263d92c..38b0e7110 100644
+--- a/src/forward_index.c
++++ b/src/forward_index.c
+@@ -97,6 +97,13 @@ static void ForwardIndex_InitCommon(ForwardIndex *idx, Document *doc, uint32_t i
+   idx->maxTermFreq = 0;
+   idx->totalFreq = 0;
+
++  if (doc->language == RS_LANG_KOREAN) {
++    if (idx->stemmer) {
++      idx->stemmer->Free(idx->stemmer);
++      idx->stemmer = NULL;
++    }
++    return;
++  }
+   if (idx->stemmer && !ResetStemmer(idx->stemmer, SnowballStemmer, doc->language)) {
+     idx->stemmer->Free(idx->stemmer);
+     idx->stemmer = NULL;
+diff --git a/src/fragmenter.c b/src/fragmenter.c
+index a7ae643dd..1ffdc7d72 100644
+--- a/src/fragmenter.c
++++ b/src/fragmenter.c
+@@ -7,6 +7,7 @@
+  * GNU Affero General Public License v3 (AGPLv3).
+ */
+ #include "fragmenter.h"
++#include "ko-banjeol.h"
+
+ #include <sys/uio.h>
+ #include <string.h>
+@@ -455,7 +456,10 @@ void FragmentList_FragmentizeIter(FragmentList *fragList, const char *doc, size_
+     // Get the length of the current token. This is used to highlight the term
+     // (if requested), and just terminates at the first non-separator character
+     size_t len;
+-    if (options & FRAGMENTIZE_TOKLEN_EXACT) {
++    if (options & FRAGMENTIZE_KOREAN) {
++      if (curTerm->bytePos >= fragList->docLen) continue;
++      len = Korean_Span(doc + curTerm->bytePos, fragList->docLen - curTerm->bytePos);
++    } else if (options & FRAGMENTIZE_TOKLEN_EXACT) {
+       len = curTerm->len;
+     } else {
+       len = 0;
+diff --git a/src/fragmenter.h b/src/fragmenter.h
+index 189d34e3c..e1bc25966 100644
+--- a/src/fragmenter.h
++++ b/src/fragmenter.h
+@@ -178,6 +178,7 @@ void FragmentList_FragmentizeBuffer(FragmentList *fragList, const char *doc, Ste
+                                     size_t numTerms);
+
+ #define FRAGMENTIZE_TOKLEN_EXACT 0x01
++#define FRAGMENTIZE_KOREAN 0x02
+ void FragmentList_FragmentizeIter(FragmentList *fragList, const char *doc, size_t docLen,
+                                   FragmentTermIterator *iter, int options);
+
+diff --git a/src/highlight_processor.c b/src/highlight_processor.c
+index d5365551d..d2536b550 100644
+--- a/src/highlight_processor.c
++++ b/src/highlight_processor.c
+@@ -404,6 +404,8 @@ ResultProcessor *RPHighlighter_New(RSLanguage language, const FieldList *fields,
+   HlpProcessor *hlp = rm_calloc(1, sizeof(*hlp));
+   if (language == RS_LANG_CHINESE) {
+     hlp->fragmentizeOptions = FRAGMENTIZE_TOKLEN_EXACT;
++  } else if (language == RS_LANG_KOREAN) {
++    hlp->fragmentizeOptions = FRAGMENTIZE_KOREAN;
+   }
+   hlp->base.Next = hlpNext;
+   hlp->base.Free = hlpFree;
+diff --git a/src/info/info_redis/info_redis.c b/src/info/info_redis/info_redis.c
+index e83f6fb3d..7c96b19fd 100644
+--- a/src/info/info_redis/info_redis.c
++++ b/src/info/info_redis/info_redis.c
+@@ -7,6 +7,7 @@
+  * GNU Affero General Public License v3 (AGPLv3).
+ */
+ #include "info_redis.h"
++#include "ko-banjeol.h"
+
+ #include <inttypes.h>
+ #include <stdbool.h>
+@@ -95,6 +96,8 @@ void RS_moduleInfoFunc(RedisModuleInfoCtx *ctx, int for_crash_report) {
+     RedisModule_InfoAddFieldCString(ctx, "redis_enterprise_version", ver);
+   }
+
++  if (!for_crash_report) Korean_AddInfo(ctx);
++
+   // On normal INFO runs, optionally suppress RediSearch metrics when there are no indexes.
+   // (We never suppress crash-report info.)
+   if (!for_crash_report && !RSGlobalConfig.infoEmitOnZeroIndexes && Indexes_Count() == 0) {
+diff --git a/src/module-init/module-init.c b/src/module-init/module-init.c
+index b10d342be..23fb7eb72 100644
+--- a/src/module-init/module-init.c
++++ b/src/module-init/module-init.c
+@@ -17,6 +17,7 @@
+
+ #include "redismodule.h"
+ #include "module.h"
++#include "ko-banjeol.h"
+ #include "indexes.h"
+ #include "config.h"
+ #include "cursor.h"
+@@ -126,6 +127,14 @@ int RediSearch_Init(RedisModuleCtx *ctx) {
+   DO_LOG("notice", "%s", confstr);
+   sdsfree(confstr);
+
++  if (Korean_Init() != REDISMODULE_OK) {
++    DO_LOG("warning", "Invalid Banjeol paths, dictionary, or analyzer ABI");
++    return REDISMODULE_ERR;
++  }
++  if (Korean_Ready()) {
++    DO_LOG("notice", "Korean ABI v1 dictionary fingerprint %08x", Korean_Profile());
++  }
++
+   // Init extension mechanism
+   Extensions_Init();
+
+diff --git a/src/module.c b/src/module.c
+index 9c5431950..a55d52c9a 100644
+--- a/src/module.c
++++ b/src/module.c
+@@ -37,6 +37,7 @@
+ #include "util/workers.h"
+ #include "util/references.h"
+ #include "config.h"
++#include "ko-banjeol.h"
+ #include "aggregate/aggregate.h"
+ #include "rmalloc.h"
+ #include "cursor.h"
+@@ -3929,6 +3930,7 @@ RedisModule_OnLoad(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
+ }
+
+ int RedisModule_OnUnload(RedisModuleCtx *ctx) {
++  Korean_Shutdown();
+   if (config_ext_load) {
+     RedisModule_FreeString(ctx, config_ext_load);
+     config_ext_load = NULL;
+diff --git a/src/redisearch_rs/c_entrypoint/language_ffi/src/lib.rs b/src/redisearch_rs/c_entrypoint/language_ffi/src/lib.rs
+index a0f453d2b..d0dbbfbe6 100644
+--- a/src/redisearch_rs/c_entrypoint/language_ffi/src/lib.rs
++++ b/src/redisearch_rs/c_entrypoint/language_ffi/src/lib.rs
+@@ -99,13 +99,15 @@ pub enum RSLanguage {
+     Tagalog = 29,
+     #[cheadergen(rename = "RS_LANG_MALAY")]
+     Malay = 30,
++    #[cheadergen(rename = "RS_LANG_KOREAN")]
++    Korean = 31,
+     /// A name lookup failed. Never persisted.
+     #[cheadergen(rename = "RS_LANG_UNSUPPORTED")]
+-    Unsupported = 31,
++    Unsupported = 32,
+     /// The query did not set a language, so the index default applies.
+     /// Never persisted.
+     #[cheadergen(rename = "RS_LANG_UNSET")]
+-    Unset = 32,
++    Unset = 33,
+ }
+
+ impl From<Language> for RSLanguage {
+@@ -142,6 +144,7 @@ impl From<Language> for RSLanguage {
+             Language::Yiddish => Self::Yiddish,
+             Language::Tagalog => Self::Tagalog,
+             Language::Malay => Self::Malay,
++            Language::Korean => Self::Korean,
+         }
+     }
+ }
+diff --git a/src/redisearch_rs/c_entrypoint/language_ffi/tests/integration/ffi_functions.rs b/src/redisearch_rs/c_entrypoint/language_ffi/tests/integration/ffi_functions.rs
+index 7a4ebce9d..f93074fa4 100644
+--- a/src/redisearch_rs/c_entrypoint/language_ffi/tests/integration/ffi_functions.rs
++++ b/src/redisearch_rs/c_entrypoint/language_ffi/tests/integration/ffi_functions.rs
+@@ -18,7 +18,7 @@ use language_ffi::{
+
+ /// Every stored value with its name, written out by hand: RDB files and index
+ /// fingerprints store these numbers, so renumbering must fail this table.
+-const STORED: [(u32, &CStr); 31] = [
++const STORED: [(u32, &CStr); 32] = [
+     (0, c"english"),
+     (1, c"arabic"),
+     (2, c"basque"),
+@@ -50,9 +50,10 @@ const STORED: [(u32, &CStr); 31] = [
+     (28, c"yiddish"),
+     (29, c"tagalog"),
+     (30, c"malay"),
++    (31, c"korean"),
+ ];
+
+-const WITHOUT_A_LANGUAGE: [u32; 4] = [31, 32, 1000, u32::MAX];
++const WITHOUT_A_LANGUAGE: [u32; 4] = [32, 33, 1000, u32::MAX];
+
+ fn as_c_str(name: *const c_char) -> Option<&'static CStr> {
+     // SAFETY: the functions under test return NULL or a pointer to a static
+diff --git a/src/redisearch_rs/headers/language.h b/src/redisearch_rs/headers/language.h
+index 974b0c3f6..f016d7ee0 100644
+--- a/src/redisearch_rs/headers/language.h
++++ b/src/redisearch_rs/headers/language.h
+@@ -55,15 +55,16 @@ typedef enum RSLanguage {
+   RS_LANG_YIDDISH = 28,
+   RS_LANG_TAGALOG = 29,
+   RS_LANG_MALAY = 30,
++  RS_LANG_KOREAN = 31,
+   /**
+    * A name lookup failed. Never persisted.
+    */
+-  RS_LANG_UNSUPPORTED = 31,
++  RS_LANG_UNSUPPORTED = 32,
+   /**
+    * The query did not set a language, so the index default applies.
+    * Never persisted.
+    */
+-  RS_LANG_UNSET = 32,
++  RS_LANG_UNSET = 33,
+ } RSLanguage;
+
+ #ifdef __cplusplus
+diff --git a/src/redisearch_rs/language/src/lib.rs b/src/redisearch_rs/language/src/lib.rs
+index b069f3ebe..1de272821 100644
+--- a/src/redisearch_rs/language/src/lib.rs
++++ b/src/redisearch_rs/language/src/lib.rs
+@@ -48,6 +48,7 @@ pub enum Language {
+     Yiddish,
+     Tagalog,
+     Malay,
++    Korean,
+ }
+
+ impl Language {
+@@ -85,6 +86,7 @@ impl Language {
+             Self::Yiddish => c"yiddish",
+             Self::Tagalog => c"tagalog",
+             Self::Malay => c"malay",
++            Self::Korean => c"korean",
+         }
+     }
+
+@@ -93,6 +95,9 @@ impl Language {
+     /// The comparison is ASCII case-insensitive over the whole slice: a prefix,
+     /// a trailing byte (NUL included) or a non-ASCII case variant does not match.
+     pub fn from_name(name: &[u8]) -> Option<Self> {
++        if name.eq_ignore_ascii_case(b"ko") {
++            return Some(Self::Korean);
++        }
+         Self::iter().find(|lang| lang.name().to_bytes().eq_ignore_ascii_case(name))
+     }
+
+diff --git a/src/redisearch_rs/language/tests/integration/language.rs b/src/redisearch_rs/language/tests/integration/language.rs
+index f3eba56ff..0fff720a9 100644
+--- a/src/redisearch_rs/language/tests/integration/language.rs
++++ b/src/redisearch_rs/language/tests/integration/language.rs
+@@ -11,7 +11,7 @@ use language::Language;
+
+ /// The expected name of every supported language, written out independently of
+ /// [`Language::name`] so a typo there cannot make a round-trip test pass.
+-const NAMES: [(Language, &str); 31] = [
++const NAMES: [(Language, &str); 32] = [
+     (Language::English, "english"),
+     (Language::Arabic, "arabic"),
+     (Language::Basque, "basque"),
+@@ -43,6 +43,7 @@ const NAMES: [(Language, &str); 31] = [
+     (Language::Yiddish, "yiddish"),
+     (Language::Tagalog, "tagalog"),
+     (Language::Malay, "malay"),
++    (Language::Korean, "korean"),
+ ];
+
+ #[test]
+@@ -67,6 +68,12 @@ fn from_name_finds_every_language_in_any_ascii_case() {
+     }
+ }
+
++#[test]
++fn korean_alias_is_exact() {
++    assert_eq!(Language::from_name(b"Ko"), Some(Language::Korean));
++    assert_eq!(Language::from_name(b"kor"), None);
++}
++
+ #[test]
+ fn from_name_rejects_anything_but_a_whole_name() {
+     let cases: [(&str, &[u8]); 6] = [
+diff --git a/src/redisearch_rs/stemmer/tests/integration/snowball.rs b/src/redisearch_rs/stemmer/tests/integration/snowball.rs
+index 51aa4fa35..fa4178f08 100644
+--- a/src/redisearch_rs/stemmer/tests/integration/snowball.rs
++++ b/src/redisearch_rs/stemmer/tests/integration/snowball.rs
+@@ -13,6 +13,7 @@ use stemmer::SnowballStemmer;
+ #[test]
+ fn languages_without_an_algorithm_have_no_stemmer() {
+     assert!(SnowballStemmer::new(Language::Chinese).is_none());
++    assert!(SnowballStemmer::new(Language::Korean).is_none());
+ }
+
+ #[test]
+diff --git a/src/rules.c b/src/rules.c
+index 823425091..28ddab5fd 100644
+--- a/src/rules.c
++++ b/src/rules.c
+@@ -7,6 +7,11 @@
+  * GNU Affero General Public License v3 (AGPLv3).
+ */
+ #include "rules.h"
++#include "ko-banjeol.h"
++
++// Private prototype only. Keep every pre-existing language value unchanged.
++// Reject a legacy untagged Korean value and unknown profile versions on load.
++#define KO_RDB_V1 (UINT64_C(0x4b4f0100) << 32)
+
+ #include <stdint.h>
+ #include <string.h>
+@@ -144,6 +149,12 @@ static SchemaRule *SchemaRule_CreateInternal(SchemaRuleArgs *args, ArgsCursor *p
+       QueryError_SetError(status, QUERY_ERROR_CODE_ADD_ARGS, "Invalid language");
+       goto error;
+     }
++    if (lang == RS_LANG_KOREAN && (!RSGlobalConfig.enableUnstableFeatures ||
++                                   rule->type != DocumentType_Hash || rule->lang_field)) {
++      QueryError_SetError(status, QUERY_ERROR_CODE_ADD_ARGS,
++                          "Korean requires ENABLE_UNSTABLE_FEATURES and HASH without LANGUAGE_FIELD");
++      goto error;
++    }
+     rule->lang_default = lang;
+   } else {
+     rule->lang_default = DEFAULT_LANGUAGE;
+@@ -319,6 +330,7 @@ RSLanguage SchemaRule_HashLang(RedisModuleCtx *rctx, const SchemaRule *rule, Red
+   }
+   lang_s = RedisModule_StringPtrLen(lang_rms, &len);
+   lang = RSLanguage_Find(lang_s, len);
++  if (lang == RS_LANG_KOREAN) lang = RS_LANG_UNSUPPORTED;
+   if (lang == RS_LANG_UNSUPPORTED) {
+     const bool hide = RSGlobalConfig.hideUserDataFromLog;
+     RedisModule_Log(rctx, "warning", "invalid language for key %s",
+@@ -365,6 +377,7 @@ RSLanguage SchemaRule_JsonLang(RedisModuleCtx *ctx, const SchemaRule *rule, Redi
+   }
+
+   lang = RSLanguage_Find(langStr, len);
++  if (lang == RS_LANG_KOREAN) lang = RS_LANG_UNSUPPORTED;
+   if (lang == RS_LANG_UNSUPPORTED) {
+     const bool hide = RSGlobalConfig.hideUserDataFromLog;
+     RedisModule_Log(ctx, "warning", "invalid language for key %s",
+@@ -532,7 +545,17 @@ int SchemaRule_RdbLoad(StrongRef ref, RedisModuleIO *rdb, int encver, QueryError
+   }
+   score_default = LoadDouble_IOError(rdb, goto cleanup);
+   lang_default_u64 = LoadUnsigned_IOError(rdb, goto cleanup);
+-  if (lang_default_u64 >= RS_LANG_UNSUPPORTED) {
++  if ((lang_default_u64 & (UINT64_MAX << 32)) == KO_RDB_V1) {
++    if (!RSGlobalConfig.enableUnstableFeatures || args.lang_field || !args.type ||
++        strcasecmp(args.type, "HASH") != 0 || Korean_EnsureLoaded() != REDISMODULE_OK ||
++        (uint32_t)lang_default_u64 != Korean_Profile()) {
++      QueryError_SetError(status, QUERY_ERROR_CODE_PARSE_ARGS,
++                          "RDB Load: missing or incompatible Korean analyzer profile");
++      ret = REDISMODULE_ERR;
++      goto cleanup;
++    }
++    lang_default_u64 = RS_LANG_KOREAN;
++  } else if (lang_default_u64 >= RS_LANG_KOREAN) {
+     QueryError_SetWithoutUserDataFmt(status, QUERY_ERROR_CODE_PARSE_ARGS,
+                                      "RDB Load: Invalid default language (%llu)",
+                                      (unsigned long long)lang_default_u64);
+@@ -620,7 +643,11 @@ void SchemaRule_RdbSave(SchemaRule *rule, RedisModuleIO *rdb) {
+     RedisModule_SaveUnsigned(rdb, 0);
+   }
+   RedisModule_SaveDouble(rdb, rule->score_default);
+-  RedisModule_SaveUnsigned(rdb, rule->lang_default);
++  uint64_t language = rule->lang_default;
++  if (language == RS_LANG_KOREAN) {
++    language = KO_RDB_V1 | Korean_Profile();
++  }
++  RedisModule_SaveUnsigned(rdb, language);
+   RedisModule_SaveUnsigned(rdb, rule->index_all);
+ }
+
+diff --git a/src/spec.c b/src/spec.c
+index f71cadeba..605ffcbcf 100644
+--- a/src/spec.c
++++ b/src/spec.c
+@@ -37,6 +37,7 @@
+ #include "trie/trie.h"
+ #include "rmalloc.h"
+ #include "config.h"
++#include "ko-banjeol.h"
+ #include "cursor.h"
+ #include "tag_index.h"
+ #include "redis_index.h"
+@@ -1975,6 +1976,10 @@ static int IndexSpec_AddFieldsInternal(IndexSpec *sp, StrongRef spec_ref, RedisM
+       fs->sortIdx = -1;
+     }
+     if (FieldSpec_IsPhonetics(fs)) {
++      if (sp->rule && sp->rule->lang_default == RS_LANG_KOREAN) {
++        QueryError_SetError(status, QUERY_ERROR_CODE_INVAL, "Korean does not support PHONETIC");
++        goto reset;
++      }
+       sp->flags |= Index_HasPhonetic;
+     }
+     IndexSpec_EnsureSuffixForField(sp, fs);
+@@ -2191,6 +2196,13 @@ static StrongRef IndexSpec_ParseFromArgCursor(RedisModuleCtx *ctx, IndexSpec *sp
+     goto failure;
+   }
+
++  if (spec->rule->lang_default == RS_LANG_KOREAN &&
++      (!Index_StoreFieldMask(spec) || isSpecOnDiskForValidation(spec))) {
++    QueryError_SetError(status, QUERY_ERROR_CODE_INVAL,
++                        "Experimental Korean indexes require in-memory storage and field masks");
++    goto failure;
++  }
++
+   if (AC_IsInitialized(acStopwords)) {
+     if (spec->stopwords) {
+       StopWordList_Unref(spec->stopwords);
+@@ -2213,6 +2225,13 @@ static StrongRef IndexSpec_ParseFromArgCursor(RedisModuleCtx *ctx, IndexSpec *sp
+     goto failure;
+   }
+
++  if (spec->rule->lang_default == RS_LANG_KOREAN && Korean_EnsureLoaded() != REDISMODULE_OK) {
++    QueryError_SetError(status, QUERY_ERROR_CODE_ADD_ARGS,
++                        "Korean requires a working Banjeol analyzer. Check search-ko-load-mode, "
++                        "search-ko-library and search-ko-dictionary");
++    goto failure;
++  }
++
+   // Store on disk if we're on Flex.
+   if (isSpecOnDisk(spec)) {
+     RS_ASSERT(disk_db);
+diff --git a/tests/cpptests/test_cpp_language.cpp b/tests/cpptests/test_cpp_language.cpp
+index ee7b6ec1b..39751803f 100644
+--- a/tests/cpptests/test_cpp_language.cpp
++++ b/tests/cpptests/test_cpp_language.cpp
+@@ -11,10 +11,11 @@
+ #include "language.h"
+
+ // C writes these values to the RDB, so the generated header must keep them.
+-static_assert(RS_LANG_MALAY == 30, "last persisted language value");
++static_assert(RS_LANG_MALAY == 30, "preserve existing language values");
++static_assert(RS_LANG_KOREAN == 31, "Korean language value");
+ // C picks the Chinese tokenizer by this name, so it must stay bound to Chinese.
+ static_assert(RS_LANG_CHINESE == 4, "RS_LANG_CHINESE names Chinese");
+-static_assert(RS_LANG_UNSUPPORTED == 31, "RDB loader rejects values from here up");
++static_assert(RS_LANG_UNSUPPORTED == 32, "RDB loader rejects values from here up");
+ static_assert(DEFAULT_LANGUAGE == RS_LANG_ENGLISH, "the default language is English");
+
+ class LanguageTest : public ::testing::Test {};
+diff --git a/tests/cpptests/test_cpp_rdb.cpp b/tests/cpptests/test_cpp_rdb.cpp
+index e3ae5dce5..c4bf9ba57 100644
+--- a/tests/cpptests/test_cpp_rdb.cpp
++++ b/tests/cpptests/test_cpp_rdb.cpp
+@@ -1350,6 +1350,14 @@ TEST_F(RdbMockTest, testSchemaRuleDefaultLanguageRdbRoundtrip) {
+         const char *args[] = {"LANGUAGE", name, "SCHEMA", "title", "TEXT"};
+         QueryError err = QueryError_Default();
+         StrongRef original_ref = IndexSpec_ParseC(NULL, "lang_idx", args, std::size(args), &err);
++        // The unconfigured test binary must reject ko. The plugin integration
++        // suite exercises Korean roundtrips with a real analyzer and dictionary.
++        if (lang == RS_LANG_KOREAN) {
++            ASSERT_TRUE(QueryError_HasError(&err));
++            EXPECT_NE(nullptr, strstr(QueryError_GetUserError(&err), "Korean requires"));
++            QueryError_ClearError(&err);
++            continue;
++        }
+         ASSERT_FALSE(QueryError_HasError(&err)) << name << ": " << QueryError_GetUserError(&err);
+         IndexSpec *spec = (IndexSpec *)StrongRef_Get(original_ref);
+         ASSERT_TRUE(spec != nullptr);
