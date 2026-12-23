@@ -3,15 +3,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef const unsigned char *Bytes;
+enum { IMAGE_LIMIT = 256u * 1024 * 1024 };
 struct KoDictionary {
+  uint32_t layout, width, nh, ng, ns, nr, nl, np;
+  Bytes aliases, heads, text, dir, groups, patterns, links, rows, suffixes, tails;
+  uint32_t *ranges;
   uint32_t count, checksum, image_size;
   unsigned char bytes[];
 };
-typedef const unsigned char *Bytes;
 
 static uint32_t le32(Bytes p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
+
+#include "compact.h"
 
 static int compare(const char *s, size_t n, Bytes row) {
   size_t m = row[8];
@@ -27,6 +33,7 @@ static uint32_t fingerprint(const KoDictionary *d) {
   return d->checksum;
 }
 static void release(KoDictionary *d) {
+  if (d) free(d->ranges);
   free(d);
 }
 
@@ -37,18 +44,29 @@ static KoDictionary *open_dict(const char *file) {
   if (!fp) return NULL;
   unsigned char header[16];
   KoDictionary *d = NULL;
-  if (fread(header, 1, 16, fp) != 16 || memcmp(header, "KOA1", 4)) goto fail;
+  if (fread(header, 1, 16, fp) != 16) goto fail;
+  int compact = !memcmp(header, "KOA2", 4);
+  if (!compact && memcmp(header, "KOA1", 4)) goto fail;
   uint32_t count = le32(header + 4), size = le32(header + 8);
-  if (!count || count > size / 14 || size > 256u * 1024 * 1024) goto fail;
+  if (!count || size > IMAGE_LIMIT ||
+      (compact ? (size < 48 || count > IMAGE_LIMIT / 16) : count > size / 14)) goto fail;
   d = malloc(sizeof(*d) + size);
   if (!d) goto fail;
-  d->count = count;
+  *d = (KoDictionary){.count = count};
   d->image_size = size + 16;
   d->checksum = le32(header + 12);
   if (fread(d->bytes, 1, size, fp) != size || fgetc(fp) != EOF || ferror(fp)) goto fail;
   uint32_t hash = 2166136261u;
   for (uint32_t i = 0; i < size; ++i) hash = (hash ^ d->bytes[i]) * 16777619u;
   if (hash != d->checksum) goto fail;
+  if (compact) {
+    if (!validate_compact(d, size)) goto fail;
+    fclose(fp);
+    return d;
+  }
+  d->ranges = malloc(sizeof(uint32_t) * (SYLLABLES + 1));
+  if (!d->ranges) goto fail;
+  unsigned first = 0;
   uint32_t off = 0, limit = size - 4 * count;
   for (uint32_t i = 0; i < count; ++i) {
     if (le32(d->bytes + 4 * i) != off || limit - off < 9) goto fail;
@@ -57,15 +75,13 @@ static KoDictionary *open_dict(const char *file) {
     if (le32(p) >= count || (alt != UINT32_MAX && alt >= count) || !p[8] || p[8] > KO_KEY_MAX ||
         p[8] % 3 || p[8] > limit - off - 9)
       goto fail;
-    for (size_t j = 9; j < 9u + p[8]; j += 3) {
-      if (p[j] < 0xea || p[j] > 0xed || (p[j + 1] & 0xc0) != 0x80 || (p[j + 2] & 0xc0) != 0x80)
-        goto fail;
-      unsigned cp = ((p[j] & 15) << 12) | ((p[j + 1] & 63) << 6) | (p[j + 2] & 63);
-      if (cp < 0xac00 || cp > 0xd7a3) goto fail;
-    }
+    if (!valid(p + 9, p[8])) goto fail;
+    unsigned id = syllable(p + 9);
+    while (first <= id) d->ranges[first++] = i;
     if (i && compare((const char *)p + 9, p[8], record(d, i - 1)) <= 0) goto fail;
     off += 9 + p[8];
   }
+  while (first <= SYLLABLES) d->ranges[first++] = count;
   if (off != limit) goto fail;
   for (uint32_t i = 0; i < count; ++i) {
     Bytes row = record(d, i), lemma = record(d, le32(row));
@@ -129,8 +145,14 @@ static size_t span(const char *s, size_t n) {
 }
 
 static void lookup(const KoDictionary *d, KoTerm *out) {
-  if (out->length > KO_KEY_MAX || out->length % 3 || (unsigned char)out->surface[0] < 0xea) return;
-  uint32_t lo = 0, hi = d->count;
+  if (!out->length || out->length > KO_KEY_MAX || out->length % 3) return;
+  unsigned f = syllable((Bytes)out->surface);
+  if (f >= SYLLABLES) return;
+  if (d->layout) {
+    compact_lookup(d, f, out);
+    return;
+  }
+  uint32_t lo = d->ranges[f], hi = d->ranges[f + 1];
   while (lo < hi) {
     uint32_t mid = lo + (hi - lo) / 2;
     Bytes p = record(d, mid);
@@ -154,7 +176,7 @@ static void lookup(const KoDictionary *d, KoTerm *out) {
   }
 }
 
-static int next(const KoDictionary *d, const char *input, size_t n, size_t *cursor, int literal,
+static int normalize(const KoDictionary *d, const char *input, size_t n, size_t *cursor, int literal,
                 KoTerm *out) {
   if (!d || !input || !cursor || !out || *cursor > n) return KO_INVALID;
   if (n > KO_INPUT_MAX) return KO_LIMIT;
@@ -165,6 +187,21 @@ static int next(const KoDictionary *d, const char *input, size_t n, size_t *curs
   out->lemma_len = out->pair_len = 0;
   Bytes s = (Bytes)input;
   while (at < n) {
+    /* Leave LV + trailing jamo to the composing path. */
+    if (n - at >= 3 && syllable(s + at) < SYLLABLES && (n - at == 3 || s[at + 3] != 0xe1)) {
+      if (len + 3 > KO_TERM_MAX) return KO_LIMIT;
+      memcpy(out->surface + len, s + at, 3);
+      len += 3;
+      at += 3;
+      continue;
+    }
+    unsigned ch = s[at];
+    if ((ch | 32u) - 'a' <= 25 || ch - '0' <= 9 || ch == '_') {
+      if (len == KO_TERM_MAX) return KO_LIMIT;
+      out->surface[len++] = (char)(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
+      ++at;
+      continue;
+    }
     uint32_t cp, nextcp;
     int width = decode(s + at, n - at, &cp);
     if (!width) return KO_INVALID;
@@ -202,9 +239,27 @@ static int next(const KoDictionary *d, const char *input, size_t n, size_t *curs
   out->surface[len] = 0;
   out->length = len;
   out->end = *cursor = at;
-  if (!len) return KO_END;
+  return len ? KO_TERM : KO_END;
+}
+
+static int resolve(const KoDictionary *d, const char *input, size_t n, KoTerm *out) {
+  if (!d || !input || !out || !n) return KO_INVALID;
+  if (n > KO_TERM_MAX) return KO_LIMIT;
+  out->start = 0;
+  out->end = out->length = n;
+  out->lemma = out->pair = NULL;
+  out->lemma_len = out->pair_len = 0;
+  memmove(out->surface, input, n);
+  out->surface[n] = 0;
   lookup(d, out);
   return KO_TERM;
+}
+
+static int next(const KoDictionary *d, const char *input, size_t n, size_t *cursor, int literal,
+                KoTerm *out) {
+  int status = normalize(d, input, n, cursor, literal, out);
+  if (status == KO_TERM) lookup(d, out);
+  return status;
 }
 
 static void stats(const KoDictionary *d, size_t *entries, size_t *bytes) {
@@ -214,6 +269,6 @@ static void stats(const KoDictionary *d, size_t *entries, size_t *bytes) {
 
 const KoApi *ko_get_api_v1(void) {
   static const KoApi api = {KO_ABI,      sizeof(KoApi), open_dict, release,
-                            fingerprint, next,          span,      stats};
+                            fingerprint, next,          span,      stats, normalize, resolve};
   return &api;
 }

@@ -1,6 +1,6 @@
 {
   "abi": 1,
-  "format": "KOA1",
+  "format": "KOA2",
   "redis": "8.9.241 (dce0c76d)",
   "redisearch": "024cf2f5133f93ce50c035915d0467b724dffdad",
   "arch": "linux/arm64",
@@ -10,16 +10,29 @@
     "bundled": {
       "heads": 1496,
       "keys": 8183,
-      "image_bytes": 190764,
+      "image_bytes": 69765,
       "fingerprint": "e12b5abd",
-      "sha256": "d9ad314a6c5cc079cd810c969d72121cea40051c2eb91490a9f0f6494aaf2c09"
+      "sha256": "90e9e6488b018c69f58095553b42284ca813144157b71ac3ce02c0b2b911d5ed",
+      "koa1": {
+        "image_bytes": 190764,
+        "sha256": "d9ad314a6c5cc079cd810c969d72121cea40051c2eb91490a9f0f6494aaf2c09"
+      }
     },
     "local": {
       "heads": 12000,
       "keys": 128672,
-      "image_bytes": 3317139,
+      "image_bytes": 524980,
       "fingerprint": "c8a356a4",
-      "sha256": "d77d83207b7a16657d653a282311a22e92f64e1212fa3f233135324f722eb0cf"
+      "sha256": "d6bd54a6dcdf56231fceea537dc7fec7aa4933a8bae10fa944159296243e96ce",
+      "koa1": {
+        "image_bytes": 3317139,
+        "sha256": "d77d83207b7a16657d653a282311a22e92f64e1212fa3f233135324f722eb0cf"
+      }
     }
-  }
+  },
+  "layout": "shared",
+  "readable_formats": [
+    "KOA1",
+    "KOA2"
+  ]
 }

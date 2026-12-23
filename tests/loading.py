@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Barrier
 import tempfile
 import time
+from contract import fingerprint
 from server import PROFILE, count, docs, expect_error, server
 
 LIB = PROFILE['RS_KO_LIBRARY']
@@ -11,7 +12,7 @@ DICT = PROFILE['RS_KO_DICTIONARY']
 PATHS = {'library': LIB, 'dictionary': DICT}
 IMAGE = Path(DICT).read_bytes()
 ENTRIES = int.from_bytes(IMAGE[4:8], 'little')
-CHECKSUM = int.from_bytes(IMAGE[12:16], 'little')
+PROFILE_ID = fingerprint(IMAGE)
 
 
 def check(c, mode, loaded, failures=0):
@@ -23,7 +24,7 @@ def check(c, mode, loaded, failures=0):
         'search_ko_abi_version': int(loaded),
         'search_ko_dictionary_entries': ENTRIES if loaded else 0,
         'search_ko_dictionary_bytes': len(IMAGE) if loaded else 0,
-        'search_ko_dictionary_fingerprint': CHECKSUM if loaded else 0,
+        'search_ko_dictionary_fingerprint': PROFILE_ID if loaded else 0,
     }
     assert c.info('search_ko') == expected, c.info('search_ko')
     modules = c.info('modules')

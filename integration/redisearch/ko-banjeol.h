@@ -1,6 +1,7 @@
 #ifndef KO_BANJEOL_H__
 #define KO_BANJEOL_H__
 #include "ko_api.h"
+#include "rqe_core.h"
 #include <stdbool.h>
 struct QueryAST;
 struct QueryError;
@@ -17,10 +18,17 @@ void Korean_Shutdown(void);
 int Korean_Init(void);
 bool Korean_Ready(void);
 unsigned Korean_Profile(void);
-int Korean_Next(const char* input, size_t bytes, size_t* cursor, int literal, KoTerm* term);
+// lookup=false requests normalization only. Legacy libraries may still populate the lemma.
+int Korean_Next(const char* input, size_t bytes, size_t* cursor, int literal, bool lookup,
+                KoTerm* term);
 size_t Korean_Span(const char* input, size_t bytes);
 int Korean_Prepare(struct QueryAST* ast, struct QueryError* status);
-int Korean_Expand(struct RSQueryExpanderCtx* ctx, struct RSToken* token);
+// Zero-initialized for one query expansion, before applying each token's requested mask.
+typedef struct {
+  t_fieldMask expanded, exact;
+  bool ready;
+} KoreanFieldMasks;
+int Korean_Expand(struct RSQueryExpanderCtx* ctx, struct RSToken* token, KoreanFieldMasks* masks);
 
 /* The raw tokenizer excludes '+'. Only inflected spellings need a private posting. */
 #define KO_INFLECTED "+\x1e"

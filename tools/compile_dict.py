@@ -6,6 +6,11 @@ from pathlib import Path
 import re
 import struct
 
+if __package__:
+    from . import koa2
+else:
+    import koa2
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'data'
 PROTECT = set('걸었다 들었다 나는 내가 네가 제가 누가 나가 너가 저가 보고 작고 역사가 고양이 만화가 종이 경제가 물이 연구가 에게 까지'.split())
@@ -88,7 +93,7 @@ def candidates(source):
             forms[word+tail].add(other)
     return forms, heads, pairs
 
-def compile_dict(source, guards, output):
+def compile_dict(source, guards, output, layout='koa1'):
     forms, heads, pairs = candidates(source)
     protected = PROTECT | set(guards.read_text().splitlines()) | heads
     mapping = {w:w for w in heads}
@@ -106,11 +111,14 @@ def compile_dict(source, guards, output):
         offsets.extend(struct.pack('<I',len(records)))
         records.extend(struct.pack('<IIB',ids[lemma],ids.get(pairs.get(lemma),0xffffffff),len(raw)))
         records.extend(raw)
+    if len(offsets) + len(records) > 256 * 1024 * 1024:
+        raise ValueError("canonical dictionary exceeds 256 MiB")
     payload = offsets + records
-    checksum = 2166136261
-    for b in payload:
-        checksum = ((checksum ^ b)*16777619) & 0xffffffff
-    image = struct.pack('<4sIII',b'KOA1',len(keys),len(payload),checksum)+payload
+    checksum = koa2.checksum(payload)
+    if layout == 'koa1':
+        image = struct.pack('<4sIII', b'KOA1', len(keys), len(payload), checksum) + payload
+    else:
+        image = koa2.compact(layout, mapping, heads, pairs, checksum)
     output.write_bytes(image)
     print('heads',len(heads),'keys',len(keys),'pairs',len(pairs)//2,'bytes',len(image),
           'sha256',hashlib.sha256(image).hexdigest())
@@ -120,5 +128,6 @@ if __name__ == '__main__':
     p.add_argument('output', type=Path)
     p.add_argument('--source', type=Path, default=DATA/'seed.tsv')
     p.add_argument('--guards', type=Path, default=DATA/'seed-guards.txt')
+    p.add_argument('--format', choices=koa2.FORMATS, default='koa1')
     a = p.parse_args()
-    compile_dict(a.source,a.guards,a.output)
+    compile_dict(a.source,a.guards,a.output,a.format)

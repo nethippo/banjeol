@@ -6,6 +6,8 @@ banjeol은 RediSearch의 한국어 HASH 인덱스에서 호출하는 C11 분석�
 
 [한국어 벡터 검색 연구 보고서](reports/korean-retrieval/README.md)에서 원문과 표제어를 조합한 네 가지 검색 방식을 비교했습니다. [영문 PDF](reports/korean-retrieval/banjeol-retrieval-en.pdf)와 [LaTeX 원고](reports/korean-retrieval/banjeol-retrieval-en.tex)도 제공합니다.
 
+[메모리와 조회 성능 검증](reports/koa2/README.md)에 네 가지 KOA2 사전과 Redis 검색·집계 측정 결과를 정리했습니다. 확장 사전의 표제어 12,000개와 활용형을 유지하면서 파일 크기를 3,317,139B에서 524,980B로 줄였습니다.
+
 ## 처음 사용할 때 로드하기
 
 [예제 설정](docker/redis.conf)은 아래 파일을 컨테이너 안에 배치합니다. 일반 설치 환경에서는 신뢰할 수 있는 관리자 소유 파일의 절대 경로로 바꿔 주십시오.
@@ -60,6 +62,7 @@ C11 컴파일러, Make, Python 3을 사용합니다. 기본 사전과 테스트 
 
 ```sh
 make PROFILE=bundled check
+make PROFILE=bundled compare
 make PROFILE=bundled sanitize
 make PROFILE=bundled callbench
 # Linux GNU ld
@@ -67,6 +70,8 @@ make PROFILE=bundled memory
 ```
 
 결과는 `build/ko.bin` 및 Linux의 `build/libbanjeol.so.1` 또는 macOS의 `build/libbanjeol.1.dylib`입니다. [C API](include/ko_api.h)의 진입점은 `ko_get_api_v1`입니다. 로컬에 `data/lexicon.tsv`가 있으면 `make`는 `local` 프로필을 기본으로 선택합니다. 두 환경에서 같은 사전을 쓰려면 `PROFILE=bundled`를 지정하고 [해시](profile.json)를 비교하십시오.
+
+기본 빌드는 KOA2의 `shared` 형식입니다. `make PROFILE=bundled layouts`는 비교용 파일 5개를 만듭니다. 새 라이브러리는 KOA1도 읽습니다. 이전 라이브러리와 함께 쓸 파일이 필요하면 `make PROFILE=bundled FORMAT=koa1 check`로 생성합니다. `make PROFILE=bundled legacy`는 현재 `ko.bin`을 유지하고 별도 `ko-bundled-koa1.bin`을 만듭니다. 생성기를 직접 호출하면 호환성을 위해 기본값은 `--format koa1`입니다.
 
 ### 2. RediSearch 연동
 

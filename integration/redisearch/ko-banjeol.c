@@ -31,6 +31,9 @@ static atomic_uint failures;
 static atomic_uint successfulLoads;
 static void* libraryHandle;
 static const KoApi* api;
+typedef int (*KoScan)(const KoDictionary*, const char*, size_t, size_t*, int, KoTerm*);
+static KoScan normalize;
+static int (*resolve)(const KoDictionary*, const char*, size_t, KoTerm*);
 static KoDictionary* dictionary;
 static size_t entries, imageBytes;
 
@@ -89,7 +92,7 @@ static int loadAnalyzer(void) {
   if (!handle) return REDISMODULE_ERR;
   KoGetApi getApi = (KoGetApi)(uintptr_t)dlsym(handle, "ko_get_api_v1");
   const KoApi* table = getApi ? getApi() : NULL;
-  // The v1 statistics callback was appended to the original v1 function table.
+  // ABI v1 has optional callbacks after span. Check each field before dereferencing it.
   if (!table || table->version != KO_ABI || table->size < offsetof(KoApi, stats) || !table->open ||
       !table->close || !table->next || !table->fingerprint || !table->span) {
     dlclose(handle);
@@ -100,8 +103,17 @@ static int loadAnalyzer(void) {
     dlclose(handle);
     return REDISMODULE_ERR;
   }
-  if (table->size >= sizeof(KoApi) && table->stats) table->stats(d, &entries, &imageBytes);
+  if (table->size >= offsetof(KoApi, stats) + sizeof(table->stats) && table->stats) {
+    table->stats(d, &entries, &imageBytes);
+  }
+  normalize = table->size >= offsetof(KoApi, normalize) + sizeof(table->normalize) &&
+                      table->normalize
+                  ? table->normalize
+                  : table->next;
   libraryHandle = handle;
+  if (table->size >= offsetof(KoApi, resolve) + sizeof(table->resolve) && table->normalize) {
+    resolve = table->resolve;
+  }
   api = table;
   dictionary = d;
   atomic_fetch_add_explicit(&successfulLoads, 1, memory_order_release);
@@ -157,6 +169,8 @@ void Korean_Shutdown(void) {
   libraryHandle = NULL;
   dictionary = NULL;
   api = NULL;
+  normalize = NULL;
+  resolve = NULL;
   libraryPath = dictionaryPath = NULL;
   entries = imageBytes = 0;
   mode = KO_DISABLED;
@@ -164,10 +178,19 @@ void Korean_Shutdown(void) {
   atomic_store(&failures, 0);
 }
 
-int Korean_Next(const char* input, size_t bytes, size_t* cursor, int literal, KoTerm* term) {
+int Korean_Next(const char* input, size_t bytes, size_t* cursor, int literal, bool lookup,
+                KoTerm* term) {
   if (!Korean_Ready()) return KO_INVALID;
   size_t before = *cursor;
-  int rc = api->next(dictionary, input, bytes, cursor, literal, term);
+  int rc;
+  if (literal && lookup && resolve && before == 0) {
+    // Only expansion uses literal+lookup. Preparation already normalized the atom.
+    rc = resolve(dictionary, input, bytes, term);
+    if (rc == KO_TERM) *cursor = term->end;
+  } else {
+    KoScan scan = lookup ? api->next : normalize;
+    rc = scan(dictionary, input, bytes, cursor, literal, term);
+  }
   if (rc != KO_TERM) return rc == KO_END && *cursor != bytes ? KO_INVALID : rc;
   if (term->start < before || term->start >= term->end || term->end != *cursor || *cursor > bytes ||
       !term->length || term->length > KO_TERM_MAX || term->lemma_len > KO_KEY_MAX ||
@@ -201,14 +224,20 @@ static int prepareNode(QueryAST* ast, QueryNode** slot, QueryError* status) {
   }
   KoTerm t;
   size_t pos = 0;
-  int rc = Korean_Next(node->tn.str, node->tn.len, &pos, 1, &t);
+  int rc = Korean_Next(node->tn.str, node->tn.len, &pos, 1, false, &t);
   if (rc != KO_TERM) {
     QueryError_SetError(status, QUERY_ERROR_CODE_INVAL, "Invalid or oversized Korean query term");
     return REDISMODULE_ERR;
   }
+  // The AST already owns single-token spellings. Preserve the allocation on an exact match.
+  if (pos == node->tn.len && t.length == node->tn.len &&
+      !memcmp(t.surface, node->tn.str, t.length)) {
+    return REDISMODULE_OK;
+  }
   char* first = rm_strndup(t.surface, t.length);
   size_t firstLen = t.length;
-  rc = Korean_Next(node->tn.str, node->tn.len, &pos, 1, &t);
+  rc = pos == node->tn.len ? KO_END
+                           : Korean_Next(node->tn.str, node->tn.len, &pos, 1, false, &t);
   if (rc == KO_END) {
     rm_free(node->tn.str);
     node->tn.str = first;
@@ -232,7 +261,7 @@ static int prepareNode(QueryAST* ast, QueryNode** slot, QueryError* status) {
     next->opts.fieldMask = node->opts.fieldMask;
     next->opts.flags = node->opts.flags;
     QueryNode_AddChild(group, next);
-    rc = Korean_Next(raw, rawLen, &pos, 1, &t);
+    rc = Korean_Next(raw, rawLen, &pos, 1, false, &t);
   }
   rm_free(raw);
   if (rc == KO_END) return REDISMODULE_OK;
@@ -258,10 +287,10 @@ static void alternative(RSQueryExpanderCtx* ctx, t_fieldMask fields, bool inflec
   child->opts.weight = parent->children[0]->opts.weight * factor;
 }
 
-int Korean_Expand(RSQueryExpanderCtx* ctx, RSToken* token) {
+int Korean_Expand(RSQueryExpanderCtx* ctx, RSToken* token, KoreanFieldMasks* masks) {
   KoTerm t;
   size_t cursor = 0;
-  if (Korean_Next(token->str, token->len, &cursor, 1, &t) != KO_TERM || cursor != token->len) {
+  if (Korean_Next(token->str, token->len, &cursor, 1, true, &t) != KO_TERM || cursor != token->len) {
     QueryError_SetError(ctx->status, QUERY_ERROR_CODE_INVAL, "Korean term analysis failed");
     return REDISMODULE_ERR;
   }
@@ -270,17 +299,22 @@ int Korean_Expand(RSQueryExpanderCtx* ctx, RSToken* token) {
   // A synonym expansion may already have wrapped the original atom in a union.
   QueryNode* literal = current->type == QN_UNION ? current->children[0] : current;
   t_fieldMask requested = literal->opts.fieldMask;
-  t_fieldMask fields = 0, exact = 0;
-  const IndexSpec* spec = ctx->handle->spec;
-  for (size_t i = 0; i < spec->numFields; ++i) {
-    const FieldSpec* fs = &spec->fields[i];
-    if (!FieldSpec_IsIndexableTextInMask(fs, requested)) continue;
-    if (FieldSpec_IsNoStem(fs)) {
-      exact |= FIELD_BIT(fs);
-    } else {
-      fields |= FIELD_BIT(fs);
+  // Schema access stays under the query's read lock. Never share masks across FT.ALTER.
+  if (!masks->ready) {
+    const IndexSpec* spec = ctx->handle->spec;
+    for (size_t i = 0; i < spec->numFields; ++i) {
+      const FieldSpec* fs = &spec->fields[i];
+      if (!FieldSpec_IsIndexableText(fs)) continue;
+      if (FieldSpec_IsNoStem(fs)) {
+        masks->exact |= FIELD_BIT(fs);
+      } else {
+        masks->expanded |= FIELD_BIT(fs);
+      }
     }
+    masks->ready = true;
   }
+  t_fieldMask fields = masks->expanded & requested;
+  t_fieldMask exact = masks->exact & requested;
   if (!fields) return REDISMODULE_OK;
   bool changed = t.length != t.lemma_len || memcmp(t.surface, t.lemma, t.length);
   if (changed && !exact) {

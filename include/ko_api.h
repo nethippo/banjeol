@@ -29,8 +29,13 @@ typedef struct {
   int (*next)(const KoDictionary *dictionary, const char *input, size_t bytes, size_t *cursor,
               int literal, KoTerm *out);
   size_t (*span)(const char *input, size_t bytes);
-  /* Optional v1 tail. Size includes the 16-byte file header. */
+  /* Optional v1 tail. Size includes all file headers. */
   void (*stats)(const KoDictionary *dictionary, size_t *entries, size_t *bytes);
+  /* Optional v1 extension. Same token boundaries as next, no dictionary lookup. */
+  int (*normalize)(const KoDictionary *dictionary, const char *input, size_t bytes, size_t *cursor,
+                   int literal, KoTerm *out);
+  /* Optional. Resolve a single normalized token from normalize(). */
+  int (*resolve)(const KoDictionary *dictionary, const char *surface, size_t bytes, KoTerm *out);
 } KoApi;
 typedef const KoApi *(*KoGetApi)(void);
 #if defined(__GNUC__)

@@ -54,7 +54,7 @@ index ff19fea1f..b3649b09b 100644
    RM_TRY(
      RedisModule_RegisterNumericConfig(
 diff --git a/src/document.c b/src/document.c
-index bb0444656..244a32b68 100644
+index bb0444656..80627f607 100644
 --- a/src/document.c
 +++ b/src/document.c
 @@ -13,6 +13,7 @@
@@ -76,7 +76,7 @@ index bb0444656..244a32b68 100644
    return aCtx;
  }
 
-@@ -359,6 +362,44 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
+@@ -359,6 +362,45 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
          c = DocumentField_GetArrayValueCStr(field, &fl, i);
        }
        ForwardIndexTokenizerCtx_Init(&tokCtx, aCtx->fwIdx, c, curOffsetWriter, fs->ftId, fs->ftWeight);
@@ -84,7 +84,8 @@ index bb0444656..244a32b68 100644
 +        KoTerm term;
 +        size_t cursor = 0;
 +        int rc;
-+        while ((rc = Korean_Next(c, fl, &cursor, 0, &term)) == KO_TERM) {
++        const bool lookup = !(options & TOKENIZE_NOSTEM);
++        while ((rc = Korean_Next(c, fl, &cursor, 0, lookup, &term)) == KO_TERM) {
 +          if (StopWordList_Contains(sctx->spec->stopwords, term.surface, term.length)) continue;
 +          if (aCtx->totalTokens >= KO_MAX_TOKENS) {
 +            rc = KO_LIMIT;
@@ -96,7 +97,7 @@ index bb0444656..244a32b68 100644
 +          char key[KO_PREFIX_LEN + KO_KEY_MAX + 1];
 +          // An uninflected head already has a literal posting. A second copy
 +          // would double the position vector for no additional information.
-+          if (!(options & TOKENIZE_NOSTEM) && term.lemma_len &&
++          if (lookup && term.lemma_len &&
 +              (term.length != term.lemma_len || memcmp(term.surface, term.lemma, term.length))) {
 +            memcpy(key, KO_INFLECTED, KO_PREFIX_LEN);
 +            memcpy(key + KO_PREFIX_LEN, term.lemma, term.lemma_len);
@@ -121,7 +122,7 @@ index bb0444656..244a32b68 100644
        aCtx->tokenizer->Start(aCtx->tokenizer, (char *)c, fl, options);
 
        Token tok = {0};
-@@ -383,7 +424,7 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
+@@ -383,7 +425,7 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
        aCtx->tokenizer->ctx.lastOffset += multiTextOffsetDelta;
      }
      // Decrease the last increment
@@ -144,22 +145,45 @@ index e8bdceb47..9a33a7702 100644
        return REDISMODULE_ERR;
      }
 diff --git a/src/ext/default.c b/src/ext/default.c
-index d58f40efd..826ba57f2 100644
+index d58f40efd..5604b327e 100644
 --- a/src/ext/default.c
 +++ b/src/ext/default.c
-@@ -30,6 +30,7 @@
+@@ -30,6 +30,8 @@
  #include "field_spec.h"
  #include "index_result_rs.h"
  #include "language.h"
 +#include "ko-banjeol.h"
++#include "query.h"
  #include "query_error.h"
  #include "query_error_ffi.h"
  #include "query_internal.h"
-@@ -588,6 +589,7 @@ static void expandCn(RSQueryExpanderCtx *ctx, RSToken *token) {
+@@ -555,6 +557,13 @@ typedef struct {
+   } data;
+ } defaultExpanderCtx;
+
++// An empty base lets StemmerExpanderFree release this extension without a language-specific
++// destructor. Keep the additional masks out of the allocations for other languages.
++typedef struct {
++  defaultExpanderCtx base;
++  KoreanFieldMasks masks;
++} KoreanExpanderCtx;
++
+ static void expandCn(RSQueryExpanderCtx *ctx, RSToken *token) {
+   defaultExpanderCtx *dd = ctx->privdata;
+   RSTokenizer *tokenizer;
+@@ -588,6 +597,15 @@ static void expandCn(RSQueryExpanderCtx *ctx, RSToken *token) {
   *
   ******************************************************************************************/
  int StemmerExpander(RSQueryExpanderCtx *ctx, RSToken *token) {
-+  if (ctx->language == RS_LANG_KOREAN) return Korean_Expand(ctx, token);
++  if (ctx->language == RS_LANG_KOREAN) {
++    if (ctx->qast->numTokens <= 1) {
++      KoreanFieldMasks masks = {0};
++      return Korean_Expand(ctx, token, &masks);
++    }
++    KoreanExpanderCtx *ko = ctx->privdata;
++    if (!ko) ko = ctx->privdata = rm_calloc(1, sizeof(*ko));
++    return Korean_Expand(ctx, token, &ko->masks);
++  }
 
    // we store the stemmer as private data on the first call to expand
    defaultExpanderCtx *dd = ctx->privdata;

@@ -8,6 +8,8 @@ else
 LIB = build/libbanjeol.so.1
 LINK = -shared -Wl,-soname,libbanjeol.so.1 -Wl,-z,relro,-z,now
 endif
+FORMAT ?= shared
+FORMATS = koa1 utf8 u16 suffix shared
 # Keep custom and bundled dictionary builds distinct, even after switching profiles.
 PROFILE ?= $(if $(wildcard data/lexicon.tsv),local,bundled)
 ifeq ($(PROFILE),local)
@@ -24,11 +26,16 @@ endif
 all: $(LIB) build/ko.bin
 build:
 	mkdir -p $@
-build/ko-$(PROFILE).bin: tools/compile_dict.py $(LEXICON) $(GUARDS) data/rules.txt data/pairs.txt | build
-	python3 -B $< $@ --source $(LEXICON) --guards $(GUARDS)
-build/ko.bin: build/ko-$(PROFILE).bin FORCE
+build/ko-$(PROFILE)-%.bin: tools/compile_dict.py tools/koa2.py $(LEXICON) $(GUARDS) data/rules.txt data/pairs.txt | build
+	python3 -B $< $@ --source $(LEXICON) --guards $(GUARDS) --format $*
+build/ko.bin: build/ko-$(PROFILE)-$(FORMAT).bin FORCE
 	@cmp -s $< $@ || cp $< $@
-$(LIB): src/ko.c include/ko_api.h | build
+.PHONY: layouts legacy compare
+layouts: $(foreach f,$(FORMATS),build/ko-$(PROFILE)-$(f).bin)
+legacy: build/ko-$(PROFILE)-koa1.bin
+compare: $(LIB) layouts
+	python3 -B tests/koa2.py $(LIB) $(foreach f,$(FORMATS),build/ko-$(PROFILE)-$(f).bin)
+$(LIB): src/ko.c src/compact.h include/ko_api.h | build
 	$(CC) $(CFLAGS) $(FLAGS) $(LINK) $< -o $@
 check: all
 	python3 -B tests/contract.py $(LIB) build/ko.bin
@@ -43,6 +50,7 @@ callbench: all
 	@for r in 1 2 3 4 5; do printf 'linked '; build/linked build/ko.bin || exit 1; printf 'dlopen '; build/dynamic build/ko.bin $(LIB) || exit 1; done
 
 .PHONY: memory
-memory: build/ko.bin
-	$(CC) $(CFLAGS) $(FLAGS) src/ko.c tests/memory.c -Wl,--wrap=malloc -o build/memory
-	build/memory build/ko.bin
+memory: layouts
+	$(CC) $(CFLAGS) $(FLAGS) src/ko.c tests/memory.c \
+		-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -o build/memory
+	@for file in $(foreach f,$(FORMATS),build/ko-$(PROFILE)-$(f).bin); do build/memory "$$file" || exit 1; done

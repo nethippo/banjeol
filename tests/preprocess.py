@@ -17,7 +17,7 @@ class API(c.Structure):
 lib=c.CDLL(PROFILE['RS_KO_LIBRARY'])
 lib.ko_get_api_v1.restype=c.POINTER(API)
 api=lib.ko_get_api_v1().contents
-assert api.version==1 and api.size==c.sizeof(API)
+assert api.version==1 and api.size>=c.sizeof(API)
 d=api.open(PROFILE['RS_KO_DICTIONARY'].encode())
 assert d
 

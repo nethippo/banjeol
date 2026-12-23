@@ -1,5 +1,7 @@
 # banjeol 검증 결과
 
+[KOA2 최적화 검증](reports/koa2/README.md)에서 현재 빌드와 이전 빌드를 비교했습니다. 아래 결과는 KOA1을 사용한 이전 측정 기록입니다.
+
 Redis 8.9.241 개발 빌드(`dce0c76d`)와 [RediSearch 024cf2f51](https://github.com/RediSearch/RediSearch/commit/024cf2f5133f93ce50c035915d0467b724dffdad)을 Linux ARM64에서 시험했습니다. 실험 환경의 단일 노드 HASH 인덱스가 대상입니다.
 
 [한국어 벡터 검색 연구 보고서](reports/korean-retrieval/README.md)는 별도 실험으로, 문서와 질의에 표제어를 추가했을 때 코사인 거리와 검색 순위가 어떻게 달라졌는지 다룹니다.

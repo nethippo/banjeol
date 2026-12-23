@@ -110,6 +110,11 @@ def commands(c):
     c.hset('r:3','alt','공부하다')
     both(c,'rank','공부',['r:1','r:2'])
     both(c,'rank','공부하다',['r:1','r:2','r:3'])
+    # Force a single expansion context to cross exact and stemming fields.
+    both(c,'rank','@alt:공부하다 | @body:공부',['r:1','r:2','r:3'])
+    both(c,'rank','@body:공부 | @alt:공부',['r:1','r:2'])
+    both(c,'rank','@alt:공부 | @body:공부하다',['r:1','r:2'])
+    both(c,'rank','@alt:'+ud.normalize('NFD','공부하다'),['r:3'])
     # Equal length/frequency variants share one posting. An exact spelling
     # must not also accumulate a second BM25 contribution for the same word.
     for idx,mixed in [('single',False),('mixed',True)]:

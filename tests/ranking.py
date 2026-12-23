@@ -30,6 +30,18 @@ def all_forms():
     # Read keys only, ask the same API for their canonical class. Use every
     # form of any class present in a document, independent of the queries.
     image=(ROOT/'build/ko.bin').read_bytes()
+    if image[:4] == b'KOA2':
+        legacy = os.environ.get('KO_LEGACY_DICT')
+        if not legacy:
+            names = {int.from_bytes(p.read_bytes()[12:16], 'little'): p
+                     for p in (ROOT/'build').glob('ko-*-koa1.bin')}
+            legacy = names.get(int.from_bytes(image[16:20], 'little'))
+        if not legacy:
+            raise SystemExit('Build the matching KOA1 dictionary (make legacy) or set KO_LEGACY_DICT')
+        baseline = Path(legacy).read_bytes()
+        assert baseline[12:16] == image[16:20]
+        image = baseline
+    assert image[:4] == b'KOA1'
     n=struct.unpack_from('<I',image,4)[0]
     for i in range(n):
         off=16+4*n+struct.unpack_from('<I',image,16+4*i)[0]
