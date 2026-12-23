@@ -2,6 +2,8 @@
 
 Redis 8.9.241 개발 빌드(`dce0c76d`)와 [RediSearch 024cf2f51](https://github.com/RediSearch/RediSearch/commit/024cf2f5133f93ce50c035915d0467b724dffdad)을 Linux ARM64에서 시험했습니다. 실험 환경의 단일 노드 HASH 인덱스가 대상입니다.
 
+[한국어 벡터 검색 연구 보고서](reports/korean-retrieval/README.md)는 별도 실험으로, 문서와 질의에 표제어를 추가했을 때 코사인 거리와 검색 순위가 어떻게 달라졌는지 다룹니다.
+
 ## 초기화 비용
 
 [측정 코드](tests/load_cost.py)는 모드별로 독립 프로세스 10개를 시작하고 순서를 번갈아 바꿉니다. 첫 번째와 두 번째 한국어 `FT.CREATE`를 각각 유닉스 소켓에서 측정했습니다. 아래 값은 중앙값이며 RSS는 첫 생성 직전의 프로세스 전체 값입니다.

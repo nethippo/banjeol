@@ -4,6 +4,8 @@ banjeol은 RediSearch의 한국어 HASH 인덱스에서 호출하는 C11 분석�
 
 [독립 라이브러리](src/ko.c)는 Redis, Snowball, Python 런타임에 의존하지 않습니다. Redis에서 사용하려면 [연동 코드](integration/redisearch/ko-banjeol.c)를 적용한 RediSearch 빌드가 필요합니다. 이 저장소는 단일 노드 검증용입니다. [검증 결과와 한계](REPORT.md)와 [데이터 출처](data/README.md)를 확인해 주십시오.
 
+[한국어 벡터 검색 연구 보고서](reports/korean-retrieval/README.md)에서 원문과 표제어를 조합한 네 가지 검색 방식을 비교했습니다. [영문 PDF](reports/korean-retrieval/banjeol-retrieval-en.pdf)와 [LaTeX 원고](reports/korean-retrieval/banjeol-retrieval-en.tex)도 제공합니다.
+
 ## 처음 사용할 때 로드하기
 
 [예제 설정](docker/redis.conf)은 아래 파일을 컨테이너 안에 배치합니다. 일반 설치 환경에서는 신뢰할 수 있는 관리자 소유 파일의 절대 경로로 바꿔 주십시오.

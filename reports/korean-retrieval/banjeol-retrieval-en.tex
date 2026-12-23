@@ -1,0 +1,204 @@
+% Compile with Tectonic or XeLaTeX and one of the Korean fonts below.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=23mm,top=21mm,bottom=23mm,footskip=11mm]{geometry}
+\usepackage{fontspec,booktabs,xcolor,hyperref}
+\defaultfontfeatures{Ligatures=TeX}
+\IfFontExistsTF{Noto Sans CJK KR}{\newfontfamily\hangul{Noto Sans CJK KR}}{%
+\IfFontExistsTF{Noto Sans KR}{\newfontfamily\hangul{Noto Sans KR}}{%
+\IfFontExistsTF{Apple SD Gothic Neo}{\newfontfamily\hangul{Apple SD Gothic Neo}}{%
+\newfontfamily\hangul{Malgun Gothic}}}}
+\newcommand{\ko}[1]{{\normalfont\hangul #1}}
+\definecolor{ink}{HTML}{162E40}
+\definecolor{accent}{HTML}{006B5A}
+\definecolor{slate}{HTML}{415968}
+\definecolor{line}{HTML}{C9D8DB}
+\definecolor{pale}{HTML}{EAF5F2}
+\definecolor{blue}{HTML}{38589B}
+\hypersetup{pdftitle={Where should Korean lemmas be added for vector retrieval?},
+  pdfauthor={Banjeol project},pdfsubject={Paired evaluation of Korean vector retrieval in Redis},
+  colorlinks=true,urlcolor=accent,linkcolor=accent}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.5pt}
+\setlength{\emergencystretch}{2em}
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.21}
+\raggedbottom
+\makeatletter
+\def\ps@study{\def\@oddhead{}\def\@evenhead{}%
+  \def\@oddfoot{\sffamily\footnotesize\color{slate}Banjeol\enspace / \enspace Korean retrieval
+  \hfill 23 December 2026\qquad\textbf{\thepage}}\let\@evenfoot\@oddfoot}
+\makeatother
+\pagestyle{study}
+\newcommand{\strap}[2]{{\sffamily\small\bfseries\color{accent}BANJEOL\hspace{8pt}/\hspace{8pt}RESEARCH REPORT\hfill #1\quad #2\par}
+  \vspace{-7pt}{\color{line}\rule{\linewidth}{0.7pt}}\par\vspace{3pt}}
+\newcommand{\titleline}[1]{{\sffamily\bfseries\fontsize{24}{27}\selectfont\color{ink}#1\par}}
+\newcommand{\sub}[1]{\par\vspace{4pt}{\sffamily\bfseries\large\color{accent}#1\par}\nopagebreak}
+\newcommand{\note}[1]{\par{\sffamily\small\color{slate}#1\par}}
+\newcommand{\finding}[1]{\par\begingroup\setlength{\fboxsep}{10pt}%
+  \colorbox{pale}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\sffamily\color{ink}#1}}\par\endgroup}
+\newcommand{\emphnum}[1]{{\color{accent}\bfseries #1}}
+\newcommand{\tstart}[1]{\par\begingroup\sffamily\small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}@{}#1@{}}}
+\newcommand{\tend}{\end{tabular*}\par\endgroup}
+% Shared scale from -0.04 to +0.12 nDCG units. Zero lies at x=40.
+\newcommand{\interval}[4]{\begingroup\setlength{\unitlength}{0.92pt}%
+  \begin{picture}(160,13)(0,0)
+  \color{line}\put(0,6){\line(1,0){160}}
+  \color{slate}\put(40,0){\line(0,1){13}}
+  \color{#4}\put(#1,6){\rule[-0.85pt]{#2\unitlength}{1.7pt}}
+  \put(#3,6){\circle*{5.8}}
+  \end{picture}\endgroup}
+\begin{document}
+\color{ink}
+\strap{01}{FINDINGS}
+\titleline{Where should Korean lemmas\\be added for vector retrieval?}
+\finding{\textbf{Try expanding the query first.} With the original document vectors, adding lemmas to queries raised the number of relevant first results from 24 to 27 out of 32. Expanding both sides also yielded 27. Its small extra gain in ranking quality was uncertain.}
+
+For \ko{반품을 요청했어요.} (“I requested a return”), the original embeddings ranked a grocery payment first. Appending \ko{반품 요청하다} (“return, request”) to the query moved a support agent's acknowledgement of a return to first place. When we also expanded the documents, a sentence about returning and reordering an item came first. Both approaches retrieved a relevant answer, but they selected different sentences.
+
+\sub{Separating the effects of queries and documents}
+We varied the two inputs independently on the same Banjeol server. Expansion appends a new line of lemmas to the original text before embedding. Each query searched the same 68 sentences without a keyword filter.
+
+\tstart{llrrr}
+\toprule
+Document input & Query input & Hits at 1 & Recall@5 & nDCG@5\\
+\midrule
+Original & Original (B) & 24/32 & 86.46\% & 0.8058\\
+Original & Expanded & \emphnum{27/32} & 89.32\% & 0.8586\\
+Expanded & Original & 26/32 & 85.94\% & 0.8227\\
+Expanded & Expanded (D) & \emphnum{27/32} & \emphnum{89.84\%} & \emphnum{0.8667}\\
+\bottomrule
+\tend
+\sub{How large was the gain?}
+\tstart{lcrr}
+\toprule
+Change & Paired difference & Mean & 95\% interval\\
+\midrule
+B to query only & \interval{54.4}{83.6}{92.8}{accent} & $+0.0528$ & $[+0.0144,+0.0980]$\\
+B to D & \interval{60.7}{84.0}{100.9}{accent} & $+0.0609$ & $[+0.0207,+0.1047]$\\
+Query only to D & \interval{8.4}{79.9}{48.1}{blue} & $+0.0081$ & $[-0.0316,+0.0483]$\\
+\bottomrule
+\tend
+\note{Dots show the mean change in nDCG@5. Lines show percentile intervals from resampling 16 intents. The vertical tick marks zero on a common scale.}
+
+The last interval spans zero. This sample leaves the incremental value of re-embedding the corpus unresolved. For the cancellation query (Q14P), expanding only the query put a relevant sentence first. D missed. For the signup query (Q16P), only D put a relevant sentence first in this comparison.
+
+\sub{How to interpret the intervals}
+We paired the two wordings of each intent, calculated the mean difference within each pair, then sampled 16 intents with replacement 10,000 times using NumPy's \texttt{default\_rng(2026)}. The intervals use the 2.5th and 97.5th percentiles of the resulting means. They describe variation within this small, hand-built set. The estimates may change for other intents, relevance judgments or query distributions.
+
+\newpage
+\strap{02}{DESIGN AND RESULTS}
+\titleline{Four ways to process the same text}
+We compared standard Redis 8.2.3 (A) with a Redis 8.9.241 development build using Banjeol (B, C and D). A and B shared byte-identical embeddings. All four stored the original text in the Redis \texttt{TEXT} field. The \texttt{LANGUAGE ko} setting controls text analysis. For C and D, the experiment separately called the Banjeol library before sending the embedding input to OpenAI.
+
+\sub{What the embedding model received}
+For the sentence “The student studied Korean,” A and B retained the original, C replaced recognized words with their lemmas, and D preserved the sentence and appended the changed lemmas on a new line.
+
+\tstart{cll}
+\toprule
+Arm & Text analyzer & Exact embedding input\\
+\midrule
+A & Default & \ko{학생이 한국어를 공부했다.}\\
+B & Banjeol & \ko{학생이 한국어를 공부했다.}\\
+C & Banjeol & \ko{학생 한국어 공부하다.}\\
+D & Banjeol & \ko{학생이 한국어를 공부했다.}\\[-1pt]
+  & & \ko{학생 한국어 공부하다}\\
+\bottomrule
+\tend
+C preserved punctuation and unrecognized forms. D added changed lemmas once in order of first occurrence, skipping any already present as separate words. Each method changed 165 of 189 items, all 68 complete sentences and 31 of 32 queries. Within each arm we used the same rule for documents and queries.
+
+\sub{What the search retrieved}
+The 189 distinct items comprised 68 complete sentences, two terms and 119 truncated fragments. We measured distances on all items and evaluated retrieval on the sentences. Before embedding, we wrote a direct query (L) and a paraphrase (P) for each of 16 intents and assigned one to four relevant sentences per intent. No original query exactly matched a document. Each query carried equal weight.
+
+\tstart{crrrrrrr}
+\toprule
+Arm & Hit@1 & Hit@5 & Recall@5 & MRR@5 & nDCG@5 & Direct & Paraphrase\\
+\midrule
+A & 24/32 & 30/32 & 86.46\% & 0.8188 & 0.8058 & 0.9383 & 0.6732\\
+B & 24/32 & 30/32 & 86.46\% & 0.8188 & 0.8058 & 0.9383 & 0.6732\\
+C & 25/32 & 30/32 & 87.50\% & 0.8396 & 0.8194 & 0.9636 & 0.6752\\
+D & \emphnum{27/32} & \emphnum{31/32} & \emphnum{89.84\%} & \emphnum{0.8958} & \emphnum{0.8667} & \emphnum{0.9777} & \emphnum{0.7557}\\
+\bottomrule
+\tend
+\note{The final two columns break down nDCG@5 by wording, with 16 queries per column.}
+
+A and B returned the same ordered top five for all 32 queries. From B to D, nDCG@5 rose for seven, held steady for 22 and fell for three. The first result changed for ten queries, the top-five membership for 20 and the ordered list for 31. Hits at rank one rose from 15 to 16 for direct queries and from nine to 11 for paraphrases.
+
+\note{A hit means at least one relevant sentence up to the stated rank. Recall@5 is the fraction of all relevant sentences retrieved in five places. MRR@5 averages the reciprocal rank of the first relevant result, assigning zero to misses. For nDCG@5, sum $1/\log_2(r+1)$ over relevant ranks $r$ through five and divide by the best possible sum for that query. We report means over queries.}
+
+\newpage
+\strap{03}{DISTANCES AND RANKS}
+\titleline{Why a closer match can rank lower}
+Cosine distance is one minus cosine similarity. A smaller value indicates a closer pair. The first two columns of distances below average distinct unordered pairs. The last two average query-to-sentence distances within each relevance class for each query, then average over the 32 queries.
+
+\tstart{crrrr}
+\toprule
+Arm & 17,766 item pairs & 2,278 sentence pairs & Relevant & Other\\
+\midrule
+A & 0.742334 & 0.738332 & 0.5086 & 0.7829\\
+B & 0.742334 & 0.738332 & 0.5086 & 0.7829\\
+C & 0.740127 & 0.740765 & 0.4844 & 0.7695\\
+D & 0.751801 & 0.746960 & \emphnum{0.4708} & 0.7749\\
+\bottomrule
+\tend
+From B to D, 859 sentence pairs moved closer and 1,419 moved farther apart. The nearest neighbor changed for 15 of 68 sentences. Mean sentence-pair distance increased by 0.008629, while mean distance from a query to its relevant sentences fell by 0.0378. The overall pairwise mean alone says little about retrieval quality.
+
+\sub{What happens to wording and grammar?}
+\tstart{lrrrr}
+\toprule
+Sentence pair & A & B & C & D\\
+\midrule
+Student vs.\ omitted subject & 0.28475 & 0.28475 & 0.23018 & 0.24546\\
+Student vs.\ teacher & 0.27451 & 0.27451 & 0.28276 & 0.26938\\
+Reading, two verb forms & 0.06995 & 0.06995 & 0.00000 & 0.03835\\
+Seeing the sea, two forms & 0.04530 & 0.04530 & 0.00000 & 0.03385\\
+\bottomrule
+\tend
+For “The student studied Korean,” the closest sentence in B was “The teacher studied Korean.” In D the closest was \ko{한국어를 공부했다}, which omits the subject. C mapped both \ko{학생이 책을 읽었다.} (“The student read a book”) and \ko{학생이 책을 읽어요.} (“The student reads a book,” polite) to \ko{학생 책 읽다.} It also merged \ko{보았다} and \ko{봤어요} in two sentences about seeing the sea.
+
+Three pairs collapsed into identical inputs, leaving 65 distinct sentences in C and 68 in D. In C, a query about flowers (Q06L) also became identical to one document. Excluding it in all arms gave nDCG@5 of 0.7995 for A and B, 0.8135 for C and 0.8624 for D.
+
+\sub{Four relevant results, before and after expansion}
+\tstart{llrr}
+\toprule
+Query topic & Relevant sentence, abridged & B rank / distance & D rank / distance\\
+\midrule
+Return (Q10L) & Returned and reordered & 5 / 0.50822 & 1 / 0.44483\\
+Reading (Q02P) & A student reads a book & 9 / 0.71161 & 3 / 0.66506\\
+Delivery (Q09P) & Checked delivery details & 2 / 0.66566 & 3 / 0.70446\\
+Beach (Q05P) & A friend saw the sea & 4 / 0.68798 & 5 / 0.67210\\
+\bottomrule
+\tend
+For reading, the number of relevant results in the top five rose from zero to three, yet both arms missed at rank one. The delivery query had no lemmas to add, so only the document inputs changed. In the beach example, the sentence moved closer to the query but another result overtook it.
+
+\newpage
+\strap{04}{FILTERS AND VALIDATION}
+\titleline{What a keyword filter changes}
+We first applied 24 separate keywords to the full sentences and sorted candidates by distance from “The student studied Korean,” including that sentence when it matched. The candidate sets differed between A and B for 20 keywords. For \ko{공부} (study) the count rose from zero to five, and for \ko{먹다} (eat) from zero to seven. B, C and D produced the same candidate sets for all 24 keywords. B and D differed in ordering for 13.
+
+\sub{A manually selected keyword per intent}
+In a second test, we assigned one keyword to each of the 16 intents, such as \ko{책} (book) for reading. We restricted candidates by that keyword in the original text and ranked them using each of the 32 query vectors.
+
+\tstart{lrrr}
+\toprule
+Arm with keyword filter & Hits at 1 & Recall@5 & nDCG@5\\
+\midrule
+A & 6/32 & 11.46\% & 0.1302\\
+B & 32/32 & 97.92\% & 0.9828\\
+C & 32/32 & 97.92\% & 0.9815\\
+D & 32/32 & 97.92\% & 0.9828\\
+\bottomrule
+\tend
+B and D differed in ordering for 11 queries. The top-five membership and relevance at every rank matched throughout. These scores depend on a human choosing the filter with knowledge of the intent. Automatic keyword selection remains untested.
+
+\sub{Measurement checks and limits}
+\textbf{Setup.} We used the \href{https://github.com/nethippo/banjeol/blob/main/profile.json}{local 12,000-entry dictionary}. The \href{https://github.com/nethippo/banjeol/blob/main/data/README.md}{bundled profile} has 1,496 entries. OpenAI \texttt{text-embedding-3-small} produced 1,536-dimensional FLOAT32 vectors. Redis used HNSW with cosine distance, $M=16$, construction EF of 200 and runtime EF of 100 for top-five searches or 256 for full distances.
+
+\textbf{Distance checks.} The maximum absolute error against a separate float64 calculation was below 0.00000024 across four $189\times189$ matrices. Because A and B used different server builds, we also checked a control with Banjeol disabled on the same development build. It matched B's distances exactly on identical vectors.
+
+\textbf{Embedding dates.} We reused the A and B vectors. One request covered 419 new inputs and 12 repeated originals, using 7,088 tokens. The largest distance between repeated vectors was 0.000275. Replacing those 12 vectors in a local calculation preserved B's top-five order for all 32 queries.
+
+\textbf{Audit data.} In \href{https://github.com/nethippo/banjeol/blob/main/reports/korean-retrieval/relevance.csv}{relevance.csv}, read each five-digit pattern as text. A one denotes a relevant rank and a zero denotes any other or empty position. For example, B's \texttt{00101} for Q10L marks ranks three and five. The denominator is the relevant count before filtering. The \texttt{query\_only} and \texttt{document\_only} columns isolate each side, and \texttt{\_filter} marks manual filters. The table supports recalculation of rank metrics. Repeating the distance measurements requires the separate corpus, extended dictionary and vectors.
+
+\finding{\textbf{Next test.} Compare query-only expansion with D on held-out service queries. Use independent relevance judgments, recalibrate distance thresholds and measure latency, token usage and reindexing cost before replacing an existing index.}
+
+\end{document}
