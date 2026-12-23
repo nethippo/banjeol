@@ -54,3 +54,16 @@ memory: layouts
 	$(CC) $(CFLAGS) $(FLAGS) src/ko.c tests/memory.c \
 		-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -o build/memory
 	@for file in $(foreach f,$(FORMATS),build/ko-$(PROFILE)-$(f).bin); do build/memory "$$file" || exit 1; done
+
+# Redis installations always start from the bundled KOA2 image unless explicitly
+# requested otherwise. The standalone targets may have left a different ko.bin.
+REDIS_PROFILE ?= bundled
+REDIS_PREFIX ?= $(CURDIR)/build/redis-koa2
+REDIS_ARCH := $(if $(filter x86_64 amd64,$(shell uname -m)),amd64,arm64)
+KO_ARTIFACTS ?= $(CURDIR)/build/linux-$(REDIS_ARCH)
+.PHONY: redis-check redis-install
+redis-check: $(LIB)
+	python3 -B tools/redis_install.py --profile "$(REDIS_PROFILE)" --check
+redis-install: $(LIB)
+	python3 -B tools/redis_install.py --profile "$(REDIS_PROFILE)" \
+	    --module "$(KO_ARTIFACTS)/direct.so" --prefix "$(REDIS_PREFIX)"

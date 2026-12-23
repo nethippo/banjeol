@@ -4,12 +4,11 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 art=$(realpath "$1")
 out=$2
-mkdir -p "$out/bin" "$out/lib"
+python3 -B "$root/tools/redis_install.py" --docker --profile "${REDIS_PROFILE:-bundled}" \
+  --module "$art/direct.so" --prefix "$out"
+mkdir -p "$out/bin"
 install -m 0755 "$art"/bin/redis-{server,cli} "$out/bin/"
-install -m 0755 "$art/direct.so" "$out/lib/redisearch.so"
-install -m 0755 "$root/build/libbanjeol.so.1" "$out/lib/"
-install -m 0444 "$root/build/ko.bin" "$out/lib/"
-install -m 0444 "$root"/docker/{Dockerfile,redis.conf} "$root/data/COPYING" "$out/"
+install -m 0444 "$root"/docker/{Dockerfile,redis.conf} "$out/"
 for soname in libssl.so.3 libcrypto.so.3 libstdc++.so.6 libgcc_s.so.1; do
   install -m 0755 "/lib/$(uname -m)-linux-gnu/$soname" "$out/lib/$soname"
 done

@@ -2,9 +2,16 @@
 
 ## 기본 사전
 
-`make PROFILE=bundled check`로 생성합니다. [기본 규칙](rules.txt)은 기존 한국어 프로젝트의 `korean/core.txt` 및 `korean/rules.py`에서 분리했습니다. [기존 고지](COPYING)를 함께 보관합니다. [추가 표기](seed.tsv), [보호 표기](seed-guards.txt), [명사와 하다 연결 목록](pairs.txt)을 적용한 결과는 표제어 1,496개, 검색 키 8,183개입니다. 표제어와 활용형 검색 키는 개수가 다릅니다.
+Redis Search 설치는 저장소에 포함된 [KOA2 shared 사전](ko-bundled.koa2)을 기본으로 사용합니다. [설치 안내](../README.md#koa2-다운로드)와 [영문 안내](../README.en.md#download-koa2)를 참고하십시오. [기본 규칙](rules.txt)은 기존 한국어 프로젝트의 `korean/core.txt` 및 `korean/rules.py`에서 분리했습니다. [기존 고지](COPYING)를 함께 보관합니다. [추가 표기](seed.tsv), [보호 표기](seed-guards.txt), [명사와 하다 연결 목록](pairs.txt)을 적용한 결과는 표제어 1,496개, 검색 키 8,183개입니다. 표제어와 활용형 검색 키는 개수가 다릅니다.
 
-[컴파일러](../tools/compile_dict.py)는 복수 원형이 충돌하는 후보와 보호 항목을 걸러 낸 뒤 `KOA1` 형식의 사전을 만듭니다. [프로필](../profile.json)에서 생성 파일의 크기와 SHA-256을 확인할 수 있습니다. [일반 입력](../tests/raw-inputs.tsv)과 [업무 입력](../tests/domain-inputs.tsv)은 직접 작성한 회귀 자료 303개입니다.
+[컴파일러](../tools/compile_dict.py)는 복수 원형이 충돌하는 후보와 보호 항목을 걸러 냅니다. 생성기를 직접 실행할 때는 기본 형식이 `KOA1`이므로 `--format shared`를 지정해야 배포용 KOA2를 생성할 수 있습니다. [프로필](../profile.json)에서 생성 파일의 크기와 SHA-256을 확인할 수 있습니다. [일반 입력](../tests/raw-inputs.tsv)과 [업무 입력](../tests/domain-inputs.tsv)은 직접 작성한 회귀 자료 303개입니다.
+
+기본 사전을 재생성하려면 저장소 루트에서 아래 명령을 실행합니다. 입력이 바뀌면 생성 결과와 `profile.json`의 기본 사전 크기, 논리 지문 및 SHA-256을 함께 검토하십시오. `make redis-check`는 파일이 프로필과 일치하지 않으면 실패합니다.
+
+```sh
+python3 -B tools/compile_dict.py data/ko-bundled.koa2 --format shared
+make redis-check
+```
 
 ## 로컬 확장 사전
 
