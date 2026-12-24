@@ -49,7 +49,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--old', type=Path, required=True)
     parser.add_argument('--new', type=Path, required=True)
-    parser.add_argument('--profile', choices=['local', 'bundled'], default='bundled')
+    parser.add_argument('--profile', choices=['bundled', 'lite', 'local'], default='bundled')
     parser.add_argument('--rounds', type=int, default=9)
     parser.add_argument('--out', type=Path, default=ROOT/'build/resident.json')
     args = parser.parse_args()

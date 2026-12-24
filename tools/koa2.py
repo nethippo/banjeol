@@ -1,7 +1,7 @@
 """KOA2 writer. The canonical mapping is determined by compile_dict.py."""
 from collections import defaultdict
 from itertools import groupby
-from struct import pack
+from struct import pack, unpack_from
 
 FORMATS = ('koa1', 'utf8', 'u16', 'suffix', 'shared')
 SYLLABLES = 11172
@@ -123,3 +123,48 @@ def compact(layout, mapping, heads, pairs, logical):
     if len(body) > 256 * 1024 * 1024:
         raise ValueError('oversized dictionary')
     return pack('<4sIII', b'KOA2', len(mapping), len(body), checksum(body)) + body
+
+
+def read_shared(image):
+    """Recover the logical mapping from a pinned shared KOA2 for layout builds."""
+    magic, count, size, _ = unpack_from('<4sIII', image)
+    if magic != b'KOA2' or size != len(image) - 16:
+        raise ValueError('Invalid KOA2 release image')
+    _, layout, nh, text_size, _, ng, ns, tail_size, np, nl, nr, _ = unpack_from('<12I', image, 16)
+    if layout != FORMATS.index('shared'):
+        raise ValueError('Expected shared KOA2')
+    pos = 64
+
+    def take(fmt, n):
+        nonlocal pos
+        result = unpack_from(f'<{n}{fmt}', image, pos)
+        pos += n * (2 if fmt == 'H' else 4)
+        return result
+
+    def strings(offsets, length, unit):
+        nonlocal pos
+        start = pos
+        pos += length
+        return [image[start + a*unit:start + b*unit].decode('utf-8')
+                for a, b in zip(offsets, offsets[1:])]
+
+    aliases = take('H', nh)
+    heads = strings(take('I', nh + 1), text_size, 1)
+    pairs = {heads[i]: heads[j] for i, j in enumerate(aliases) if j != ABSENT}
+    directory = take('H', SYLLABLES + 1)
+    groups = [take('H', 3) for _ in range(ng)]
+    links = take('H', nl)
+    bounds = take('I', np + 1)
+    rows = pos
+    pos += nr * 3
+    tails = strings(take('H', ns + 1), tail_size, 3)
+    mapping = {}
+    for first, (low, high) in enumerate(zip(directory, directory[1:])):
+        for second, pattern, binding in groups[low:high]:
+            prefix = chr(0xac00 + first) + (chr(0xac00 + second - 1) if second else '')
+            for j in range(bounds[pattern], bounds[pattern + 1]):
+                tail, slot = unpack_from('<HB', image, rows + 3 * j)
+                mapping[prefix + tails[tail]] = heads[links[binding + slot]]
+    if pos != len(image) or len(mapping) != count:
+        raise ValueError('Incomplete shared KOA2 mapping')
+    return mapping, set(heads), pairs

@@ -124,12 +124,15 @@ static int decode(Bytes s, size_t n, uint32_t *cp) {
 }
 
 static int separator(unsigned cp, int literal) {
-  if (cp < 128)
-    return !literal &&
-           (cp <= 32 || cp == 127 || strchr(",./<>?;:'\"[]{}|+=~!@#$%^&*()-`\\", (int)cp) != NULL);
-  return cp == 0x85 || cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200b) ||
+  if (cp < 128) {
+    /* Controls, space, DEL and ASCII punctuation except underscore. */
+    static const uint64_t bits[] = {UINT64_C(0xfc00ffffffffffff), UINT64_C(0xf800000178000001)};
+    return !literal && ((bits[cp >> 6] >> (cp & 63)) & 1);
+  }
+  return cp == 0x85 || cp == 0xa0 || cp == 0xb7 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200b) ||
          (cp >= 0x2010 && cp <= 0x2029) || cp == 0x202f || cp == 0x205f || cp == 0x3000 ||
          cp == 0x3001 || cp == 0x3002 || (cp >= 0x3008 && cp <= 0x3011) || cp == 0xff01 ||
+         cp == 0x301c || cp == 0xfeff || cp == 0xff08 || cp == 0xff09 || cp == 0xff5e ||
          cp == 0xff0c || cp == 0xff0e || cp == 0xff1a || cp == 0xff1b || cp == 0xff1f;
 }
 
@@ -176,6 +179,31 @@ static void lookup(const KoDictionary *d, KoTerm *out) {
   }
 }
 
+/* Validate the entire skipped tail. Never resume midway through a UTF-8 sequence
+   or silently discard a malformed byte after the token length threshold. */
+static int oversized(Bytes s, size_t n, size_t at, size_t *cursor, int literal) {
+  while (at < n) {
+    uint32_t cp;
+    int width = decode(s + at, n - at, &cp);
+    if (!width) return KO_INVALID;
+    if (separator(cp, literal)) break;
+    at += (size_t)width;
+  }
+  *cursor = at;
+  return KO_LIMIT;
+}
+
+/* Remove a joiner only between Hangul syllables. Keep original byte positions
+   for highlights. Modern decomposed syllables begin with a leading jamo. */
+static int joins_hangul(const KoTerm *out, size_t len, Bytes tail, size_t remaining) {
+  if (len < 3 || syllable((Bytes)out->surface + len - 3) >= SYLLABLES) return 0;
+  uint32_t cp;
+  if (decode(tail, remaining, &cp) != 3) return 0;
+  if (cp >= 0xac00 && cp <= 0xd7a3) return 1;
+  return cp >= 0x1100 && cp <= 0x1112 && decode(tail + 3, remaining - 3, &cp) == 3 &&
+         cp >= 0x1161 && cp <= 0x1175;
+}
+
 static int normalize(const KoDictionary *d, const char *input, size_t n, size_t *cursor, int literal,
                 KoTerm *out) {
   if (!d || !input || !cursor || !out || *cursor > n) return KO_INVALID;
@@ -189,7 +217,7 @@ static int normalize(const KoDictionary *d, const char *input, size_t n, size_t 
   while (at < n) {
     /* Leave LV + trailing jamo to the composing path. */
     if (n - at >= 3 && syllable(s + at) < SYLLABLES && (n - at == 3 || s[at + 3] != 0xe1)) {
-      if (len + 3 > KO_TERM_MAX) return KO_LIMIT;
+      if (len + 3 > KO_TERM_MAX) return oversized(s, n, at, cursor, literal);
       memcpy(out->surface + len, s + at, 3);
       len += 3;
       at += 3;
@@ -197,7 +225,7 @@ static int normalize(const KoDictionary *d, const char *input, size_t n, size_t 
     }
     unsigned ch = s[at];
     if ((ch | 32u) - 'a' <= 25 || ch - '0' <= 9 || ch == '_') {
-      if (len == KO_TERM_MAX) return KO_LIMIT;
+      if (len == KO_TERM_MAX) return oversized(s, n, at, cursor, literal);
       out->surface[len++] = (char)(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
       ++at;
       continue;
@@ -213,6 +241,7 @@ static int normalize(const KoDictionary *d, const char *input, size_t n, size_t 
     }
     size_t start = at;
     at += (size_t)width;
+    if ((cp == 0x200c || cp == 0x200d) && joins_hangul(out, len, s + at, n - at)) continue;
     /* Compose modern Hangul L+V(+T), including a precomposed LV followed by T. */
     if (cp >= 0x1100 && cp <= 0x1112 && decode(s + at, n - at, &nextcp) == 3 && nextcp >= 0x1161 &&
         nextcp <= 0x1175) {
@@ -224,7 +253,7 @@ static int normalize(const KoDictionary *d, const char *input, size_t n, size_t 
       cp += nextcp - 0x11a7;
       at += 3;
     }
-    if (len + (size_t)width > KO_TERM_MAX) return KO_LIMIT;
+    if (len + (size_t)width > KO_TERM_MAX) return oversized(s, n, at, cursor, literal);
     if (at - start > 3 && width == 3) {
       out->surface[len++] = (char)(0xe0 | (cp >> 12));
       out->surface[len++] = (char)(0x80 | ((cp >> 6) & 63));
@@ -249,7 +278,7 @@ static int resolve(const KoDictionary *d, const char *input, size_t n, KoTerm *o
   out->end = out->length = n;
   out->lemma = out->pair = NULL;
   out->lemma_len = out->pair_len = 0;
-  memmove(out->surface, input, n);
+  if (input != out->surface) memmove(out->surface, input, n);
   out->surface[n] = 0;
   lookup(d, out);
   return KO_TERM;
@@ -269,6 +298,7 @@ static void stats(const KoDictionary *d, size_t *entries, size_t *bytes) {
 
 const KoApi *ko_get_api_v1(void) {
   static const KoApi api = {KO_ABI,      sizeof(KoApi), open_dict, release,
-                            fingerprint, next,          span,      stats, normalize, resolve};
+                            fingerprint, next,          span,      stats, normalize, resolve,
+                            KO_TOKENIZER_VERSION};
   return &api;
 }

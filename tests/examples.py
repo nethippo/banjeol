@@ -4,8 +4,8 @@ from server import *
 
 with server() as c:
     cmd=c.execute_command
-    idx='idx:ko:v1'
-    assert cmd('FT.CREATE',idx,'ON','HASH','PREFIX',1,'article:','LANGUAGE','ko','STOPWORDS',0,
+    idx='idx:ko:v2'
+    assert cmd('FT.CREATE',idx,'ON','HASH','PREFIX',1,'article:','LANGUAGE','ko','STOPWORDS',0,'SKIPINITIALSCAN',
                'SCHEMA','body','TEXT','raw','TEXT','NOSTEM','category','TAG')=='OK'
     for i,text in enumerate(('한국어를 공부했다','공부','공부방'),1):
         c.hset('article:'+str(i),mapping={'body':text,'raw':text,'category':'학습' if i<3 else '장소'})
@@ -24,7 +24,7 @@ with server() as c:
     expect_error(c,'FT.CREATE','bad','LANGUAGE','ko','SCHEMA','body','TEXT','PHONETIC','dm:en')
     expect_error(c,'FT.SEARCH',idx,'，'.join(['공부']*65),'DIALECT',2)
     expect_error(c,'FT.AGGREGATE',idx,'가'*342,'DIALECT',2)
-    cmd('FT.CREATE','ctx','PREFIX',1,'phrase:','LANGUAGE','ko','STOPWORDS',0,'SCHEMA','body','TEXT')
+    cmd('FT.CREATE','ctx','PREFIX',1,'phrase:','LANGUAGE','ko','STOPWORDS',0,'SKIPINITIALSCAN','SCHEMA','body','TEXT')
     for i,text in enumerate(('길을 걸었다','전화를 걸었다','한국어 연구가 필요하다','유명한 연구가','한국어를 연구했다')):
         c.hset('phrase:'+str(i),'body',text)
     for q in ('걷다','걸다','걸었다','연구','연구가','한국어 연구','한국어 연구가'):

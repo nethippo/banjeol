@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 import hashlib
+import json
 from pathlib import Path
 import re
 import struct
@@ -73,7 +74,7 @@ def candidates(source):
         heads.add(word)
         for surface in inflect(word, set(tags.split(',')), variants.split(',')):
             forms[surface].add(word)
-    for line in (DATA/'rules.txt').read_text().splitlines():
+    for line in (DATA/'rules.txt').read_text(encoding='utf-8').splitlines():
         if not line or line.startswith('#'):
             continue
         out, tails, bases = (s.strip() for s in line.split('|'))
@@ -83,7 +84,7 @@ def candidates(source):
             for tail in tails.split():
                 forms[base+tail].add(lemma)
     pairs = {}
-    for word in (DATA/'pairs.txt').read_text().splitlines():
+    for word in (DATA/'pairs.txt').read_text(encoding='utf-8').splitlines():
         other = word+'하다'
         if not {word,other} <= heads or word in pairs or other in pairs:
             raise ValueError('invalid pair '+word)
@@ -93,13 +94,41 @@ def candidates(source):
             forms[word+tail].add(other)
     return forms, heads, pairs
 
-def compile_dict(source, guards, output, layout='koa1'):
+def dictionary(source, guards):
     forms, heads, pairs = candidates(source)
-    protected = PROTECT | set(guards.read_text().splitlines()) | heads
+    protected = PROTECT | set(guards.read_text(encoding='utf-8').splitlines()) | heads
     mapping = {w:w for w in heads}
     for word, choices in forms.items():
         if word not in protected and len(choices)==1:
             mapping[word] = next(iter(choices))
+    return mapping, heads, pairs
+
+
+def bundled_dictionary():
+    """Build the release from the private inputs, preserving the lite contract."""
+    mapping, heads, pairs = dictionary(DATA/'lexicon.tsv', DATA/'guards.txt')
+    lite, core, core_pairs = dictionary(DATA/'seed.tsv', DATA/'seed-guards.txt')
+    # Keep the 12,000-head budget. These adverbs have no inflections or
+    # aliases and remain searchable as literal tokens.
+    for word in ('발라당', '어버버'):
+        if (word in lite or word in pairs or mapping.get(word) != word
+                or sum(h == word for h in mapping.values()) != 1):
+            raise ValueError(f'Cannot safely retire {word}')
+        heads.remove(word)
+        del mapping[word]
+    if pairs != core_pairs or core - heads != {'빨리', '연구가'}:
+        raise ValueError('Unexpected headwords or derivation pairs in local sources')
+    for key, lemma in lite.items():
+        if key in mapping and mapping[key] != lemma:
+            raise ValueError(f'Conflicting lite mapping for {key}')
+        mapping[key] = lemma
+    heads.update(core)
+    if len(heads) != 12000:
+        raise ValueError('The bundled profile must have exactly 12,000 heads')
+    return mapping, heads, pairs
+
+
+def write_image(mapping, heads, pairs, output, layout):
     keys = sorted(mapping)
     ids = {w:i for i,w in enumerate(keys)}
     offsets, records = bytearray(), bytearray()
@@ -123,11 +152,43 @@ def compile_dict(source, guards, output, layout='koa1'):
     print('heads',len(heads),'keys',len(keys),'pairs',len(pairs)//2,'bytes',len(image),
           'sha256',hashlib.sha256(image).hexdigest())
 
+def compile_dict(source, guards, output, layout='koa1'):
+    write_image(*dictionary(source, guards), output, layout)
+
+
+def from_bundle(output, layout):
+    # The shipped KOA2 is sufficient to build alternate layouts in a clean
+    # checkout. Only decode the verified release image, never arbitrary data.
+    spec = json.loads((ROOT/'profile.json').read_text(encoding='utf-8'))['profiles']['bundled']
+    image = (DATA/'ko-bundled.koa2').read_bytes()
+    if hashlib.sha256(image).hexdigest() != spec['sha256']:
+        raise ValueError('Bundled KOA2 does not match profile.json')
+    if layout == 'shared':
+        output.write_bytes(image)
+        return
+    write_image(*koa2.read_shared(image), output, layout)
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('output', type=Path)
-    p.add_argument('--source', type=Path, default=DATA/'seed.tsv')
-    p.add_argument('--guards', type=Path, default=DATA/'seed-guards.txt')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--source', type=Path)
+    mode.add_argument('--profile', choices=('bundled', 'lite', 'local'), default='bundled')
+    mode.add_argument('--rebuild-bundled', action='store_true',
+                      help='regenerate the 12,000-head release from the private source files')
+    p.add_argument('--guards', type=Path)
     p.add_argument('--format', choices=koa2.FORMATS, default='koa1')
     a = p.parse_args()
-    compile_dict(a.source,a.guards,a.output,a.format)
+    if a.guards and not a.source:
+        p.error('--guards requires --source')
+    if a.source:
+        compile_dict(a.source, a.guards or DATA/'seed-guards.txt', a.output, a.format)
+    elif a.rebuild_bundled:
+        write_image(*bundled_dictionary(), a.output, a.format)
+    elif a.profile == 'bundled':
+        from_bundle(a.output, a.format)
+    elif a.profile == 'lite':
+        compile_dict(DATA/'seed.tsv', DATA/'seed-guards.txt', a.output, a.format)
+    else:
+        compile_dict(DATA/'lexicon.tsv', DATA/'guards.txt', a.output, a.format)

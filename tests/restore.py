@@ -44,14 +44,13 @@ def legacy_image(folder):
         assert previous[:4] == b'KOA1' and fingerprint(previous) == fingerprint(IMAGE)
         return old
     old = Path(folder)/'legacy.bin'
-    for lexicon, guards in [('seed.tsv', 'seed-guards.txt'), ('lexicon.tsv', 'guards.txt')]:
-        source, exclusions = ROOT/'data'/lexicon, ROOT/'data'/guards
-        if source.is_file() and exclusions.is_file():
-            subprocess.run([sys.executable, '-B', str(ROOT/'tools/compile_dict.py'), str(old),
-                            '--format', 'koa1', '--source', str(source), '--guards', str(exclusions)],
-                           check=True)
-            if fingerprint(old.read_bytes()) == fingerprint(IMAGE):
-                return old
+    for profile in ('bundled', 'lite', 'local'):
+        if profile == 'local' and not all((ROOT/'data'/f).is_file() for f in ('lexicon.tsv', 'guards.txt')):
+            continue
+        subprocess.run([sys.executable, '-B', str(ROOT/'tools/compile_dict.py'), str(old),
+                        '--format', 'koa1', '--profile', profile], check=True)
+        if fingerprint(old.read_bytes()) == fingerprint(IMAGE):
+            return old
     raise AssertionError('Set KO_LEGACY_DICT to the corresponding KOA1 file')
 
 
@@ -80,15 +79,9 @@ with tempfile.TemporaryDirectory() as folder:
     old = legacy_image(folder)
     if IMAGE[:4] == b'KOA2':
         legacy = {'RS_KO_DICTIONARY': str(old)}
-        if 'KO_LEGACY_LIB' in os.environ:
-            legacy['RS_KO_LIBRARY'] = str(Path(os.environ['KO_LEGACY_LIB']).resolve())
-        # With both overrides, run a real downlevel module on the same snapshot.
-        module = 'direct'
-        if 'KO_LEGACY_MODULE' in os.environ:
-            path = Path(os.environ['KO_LEGACY_MODULE']).resolve()
-            assert path.suffix == '.so'
-            module = str(path.with_suffix(''))
-        with server(module, workspace=folder, extra=legacy) as c:
+        # KOA1 is a dictionary layout. Both sides must use tokenizer v2.
+        # tests/tokenizer_v2.py exercises old-module rejection and reindexing.
+        with server(workspace=folder, extra=legacy) as c:
             verify(c, LANGS + ['korean'])
             state = c.info('search_ko')
             assert state['search_ko_dictionary_bytes'] == old.stat().st_size

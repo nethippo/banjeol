@@ -93,7 +93,9 @@ def trace(fn, dictionary, raw, literal, normalized_only=False):
         previous = pos.value
         result = fn(dictionary, raw, len(raw), c.byref(pos), literal, c.byref(out))
         if result <= 0:
-            events.append((result, pos.value))
+            # v1 only reported KO_LIMIT. v2 also reports the recovery offset,
+            # which is independently asserted in contract.py.
+            events.append((result, pos.value if result != -2 else None))
             return events
         assert result == 1 and previous <= out.start < out.end == pos.value <= len(raw)
         if normalized_only:

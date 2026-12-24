@@ -6,9 +6,10 @@ import unicodedata as ud
 from server import *
 import platform
 
-def create(c,idx,prefix,lang='ko',*extra):
+def create(c,idx,prefix,lang='ko'):
+    # These prefixes are empty. Existing HASH scans are tested in loading.py and tokenizer_v2.py.
     assert c.execute_command('FT.CREATE',idx,'ON','HASH','PREFIX',1,prefix,'LANGUAGE',lang,
-                             'STOPWORDS',0,*extra,'SCHEMA','body','TEXT','raw','TEXT',
+                             'STOPWORDS',0,'SKIPINITIALSCAN','SCHEMA','body','TEXT','raw','TEXT',
                              'NOSTEM','category','TAG','amount','NUMERIC')=='OK'
 
 def both(c,idx,q,keys,*opts):
@@ -100,7 +101,7 @@ def commands(c):
     both(c,'ko','@body:운동',[])
     # This prefix is empty. An asynchronous initial scan overlapping the
     # first HSET can temporarily double document frequency and skew BM25.
-    create(c,'rank','r:','ko','SKIPINITIALSCAN')
+    create(c,'rank','r:','ko')
     c.hset('r:1','body','공부')
     c.hset('r:2','body','공부하다')
     for q,winner in [('공부','r:1'),('공부하다','r:2')]:
@@ -120,7 +121,7 @@ def commands(c):
     for idx,mixed in [('single',False),('mixed',True)]:
         prefix=idx+':'
         if mixed:
-            create(c,idx,prefix,'ko','SKIPINITIALSCAN')
+            create(c,idx,prefix,'ko')
         else:
             cmd('FT.CREATE',idx,'PREFIX',1,prefix,'LANGUAGE','ko','SKIPINITIALSCAN','SCHEMA','body','TEXT')
         for word in ('공부했다','공부합니다'):
@@ -139,7 +140,7 @@ def commands(c):
         both(c,idx,'익히다',[prefix+'공부했다'])
     print('Equal scores for equivalent inflections, exact matches and synonyms passed')
     create(c,'badinput','b:')
-    for j,b in enumerate([b'hi\x00broken',b'a\xff',b'x'*1025,b'x'*1048577]):
+    for j,b in enumerate([b'hi\x00broken',b'a\xff',b'x'*1025+b'\0',b'x'*1048577]):
         c.hset('b:'+str(j),'body',b)
     assert int(info(c,'badinput')['num_docs'])==0
     both(c,'badinput','hi',[])
@@ -148,7 +149,7 @@ def commands(c):
 def corpus(c,mode):
     totals=[]
     for stem in ('raw','domain'):
-        rows=list(csv.DictReader((ROOT/'tests'/(stem+'-inputs.tsv')).open(),delimiter='\t'))
+        rows=list(csv.DictReader((ROOT/'tests'/(stem+'-inputs.tsv')).open(encoding='utf-8'),delimiter='\t'))
         sets=defaultdict(list)
         prefix=stem+':'
         for r in rows:

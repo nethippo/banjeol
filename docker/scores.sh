@@ -9,7 +9,7 @@ for n in $(seq 1 50); do
     sleep 0.1
 done
 [[ $(cli ping) == PONG ]]
-[[ $(cli FT.CREATE i ON HASH PREFIX 1 'd:' LANGUAGE ko STOPWORDS 0 SCHEMA t TEXT) == OK ]]
+[[ $(cli FT.CREATE i ON HASH PREFIX 1 'd:' LANGUAGE ko STOPWORDS 0 SKIPINITIALSCAN SCHEMA t TEXT) == OK ]]
 for x in 공부 공부하다 공부했다 공부합니다 공부방; do
     cli HSET "d:$x" t "$x" >/dev/null
 done

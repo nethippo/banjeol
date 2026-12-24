@@ -33,13 +33,19 @@ class WithResolve(WithNormalize):
     _fields_ = [('resolve', c.CFUNCTYPE(c.c_int, P, C, S, c.POINTER(Term)))]
 
 
+class WithTokenizer(WithResolve):
+    _fields_ = [('tokenizer_version', U)]
+
+
 def load_api(path):
     lib = c.CDLL(str(Path(path).resolve()))
     lib.ko_get_api_v1.restype = c.POINTER(API)
     table = lib.ko_get_api_v1()
     api = table.contents
     assert api.version == 1 and api.size >= c.sizeof(API) and api.stats
-    if api.size >= c.sizeof(WithResolve):
+    if api.size >= c.sizeof(WithTokenizer):
+        api = c.cast(table, c.POINTER(WithTokenizer)).contents
+    elif api.size >= c.sizeof(WithResolve):
         api = c.cast(table, c.POINTER(WithResolve)).contents
     elif api.size >= c.sizeof(WithNormalize):
         api = c.cast(table, c.POINTER(WithNormalize)).contents
@@ -64,9 +70,10 @@ def check_stats(api, d, image):
 
 def exercise(api, d, image):
     check_stats(api, d, image)
+    assert getattr(api, "tokenizer_version", None) == 2, "Banjeol tokenizer v2 required"
     normalize = getattr(api, 'normalize', None)
 
-    def scan(s):
+    def scan(s, joined=False):
         data = s.encode()
         pos, out = S(), Term()
         result = []
@@ -85,7 +92,10 @@ def exercise(api, d, image):
                 break
             assert code == 1 and out.start < out.end == pos.value <= len(data)
             word = out.surface.decode()
-            assert word == unicodedata.normalize('NFC', data[out.start:out.end].decode()).lower()
+            normalized = unicodedata.normalize('NFC', data[out.start:out.end].decode()).lower()
+            if joined:
+                normalized = normalized.replace('\u200c','').replace('\u200d','')
+            assert word == normalized
             assert api.span(data[out.start:], len(data)-out.start) == out.end-out.start
             lemma = c.string_at(out.lemma, out.lemma_len).decode() if out.lemma else word
             pair = c.string_at(out.pair, out.pair_len).decode() if out.pair else ''
@@ -113,6 +123,29 @@ def exercise(api, d, image):
                        ('들었다','들었다'),('공부방','공부방'),('ABC123','abc123'),('Redis검색','redis검색')]:
         assert scan(w)[0][1] == expected, scan(w)
     text = '  학생이，한국어를\u00a0공부했습니다… Redis-8!  '
+    for delimiter in '·（）～〜，—…“':
+        assert [x[0] for x in scan('서울'+delimiter+'부산')] == ['서울','부산']
+        assert not scan(delimiter)
+    assert scan('\ufeff공부했다') == scan('공부했다')
+    for join in '\u200c\u200d':
+        for form in ('NFC','NFD'):
+            word = unicodedata.normalize(form, '공'+join+'부했다')
+            assert scan(word, joined=True) == scan('공부했다')
+        assert scan('a'+join+'b')[0][0] == 'a'+join+'b'
+    assert scan('👨\u200d👩\u200d👧')[0][0] == '👨\u200d👩\u200d👧'
+    for code in range(1,128):
+        sep = not (chr(code).isalnum() or chr(code)=='_')
+        assert len(scan('a'+chr(code)+'z')) == (2 if sep else 1)
+    for fn in (api.next, api.normalize):
+        for long_word in ['x'*1025, '가'*342, '가'*342, '🙂'*257, 'a'*1023+'환']:
+            raw = ('  '+long_word+'·공부했다').encode()
+            pos, term = S(), Term()
+            assert fn(d, raw, len(raw), c.byref(pos), 0, c.byref(term)) == -2
+            assert pos.value == 2 + len(long_word.encode()) and term.start == 2
+            assert fn(d, raw, len(raw), c.byref(pos), 0, c.byref(term)) == 1
+            assert term.surface.decode()=='공부했다'
+        for raw in [b'x'*1025+b'\xff', b'x'*1025+b'\0']:
+            assert fn(d, raw, len(raw), c.byref(S()), 0, c.byref(Term())) == -1
     gold = scan(text)
     assert [x[1] for x in gold] == ['학생','한국어','공부하다','redis','8']
     with concurrent.futures.ThreadPoolExecutor(8) as pool:

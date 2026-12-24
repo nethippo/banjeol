@@ -1,5 +1,6 @@
 {
   "abi": 1,
+  "tokenizer_version": 2,
   "format": "KOA2",
   "redis": "8.9.241 (dce0c76d)",
   "redisearch": "024cf2f5133f93ce50c035915d0467b724dffdad",
@@ -7,8 +8,20 @@
   "analyzer_architectures": ["linux/amd64", "linux/arm64"],
   "derivation_pairs": 19,
   "project": "banjeol",
+  "default_profile": "bundled",
   "profiles": {
     "bundled": {
+      "heads": 12000,
+      "keys": 128675,
+      "image_bytes": 524958,
+      "fingerprint": "c38db143",
+      "sha256": "78f640568fe1f57fd6df5b50b01dfb64ef6157b3edd521c57d951450af15403f",
+      "koa1": {
+        "image_bytes": 3317205,
+        "sha256": "f6fb20ff1081d861381cba1e4387e220e1b4df4e73a630c0d9f20477e49e2319"
+      }
+    },
+    "lite": {
       "heads": 1496,
       "keys": 8183,
       "image_bytes": 69765,
@@ -32,8 +45,5 @@
     }
   },
   "layout": "shared",
-  "readable_formats": [
-    "KOA1",
-    "KOA2"
-  ]
+  "readable_formats": ["KOA1", "KOA2"]
 }

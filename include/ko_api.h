@@ -6,6 +6,7 @@
 extern "C" {
 #endif
 #define KO_ABI 1u
+#define KO_TOKENIZER_VERSION 2u
 #define KO_TERM_MAX 1024u
 #define KO_KEY_MAX 240u
 #define KO_INPUT_MAX (1024u * 1024u)
@@ -25,7 +26,9 @@ typedef struct {
   void (*close)(KoDictionary *dictionary);
   uint32_t (*fingerprint)(const KoDictionary *dictionary);
   /* Start cursor at zero, keep the input alive. Caller owns all output storage.
-     In literal mode an already parsed query atom retains its ASCII separators. */
+     In literal mode an already parsed query atom retains its ASCII separators.
+     A KO_LIMIT from an oversized token advances the cursor to its raw end.
+     Field size errors never advance it. KO_INVALID remains fatal. */
   int (*next)(const KoDictionary *dictionary, const char *input, size_t bytes, size_t *cursor,
               int literal, KoTerm *out);
   size_t (*span)(const char *input, size_t bytes);
@@ -36,6 +39,8 @@ typedef struct {
                    int literal, KoTerm *out);
   /* Optional. Resolve a single normalized token from normalize(). */
   int (*resolve)(const KoDictionary *dictionary, const char *surface, size_t bytes, KoTerm *out);
+  /* Token boundaries affect persisted postings independently of dictionary data. */
+  uint32_t tokenizer_version;
 } KoApi;
 typedef const KoApi *(*KoGetApi)(void);
 #if defined(__GNUC__)

@@ -1,4 +1,4 @@
-"""Randomized, paired token benchmarks. Requires make layouts and a KOA1 baseline.
+"""Randomized, paired token benchmarks. Requires make layouts. The default baseline uses KOA1.
 
 Example:
     python3 -B tests/tokenbench.py --profile bundled --old /tmp/base.so.1 \
@@ -102,7 +102,8 @@ def run(args, folder):
              '-ldl', '-o', exe]
     subprocess.run(build, check=True)
     reference = args.build / f'ko-{args.profile}-koa1.bin'
-    targets = {'old': (args.old.resolve(), reference)}
+    old_image = args.build / f'ko-{args.profile}-{args.old_layout}.bin'
+    targets = {'old': (args.old.resolve(), old_image)}
     targets.update({name: (args.new.resolve(), args.build / f'ko-{args.profile}-{name}.bin')
                     for name in args.layouts})
     rng = random.Random(args.seed)
@@ -155,8 +156,10 @@ def run(args, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--old', required=True, type=Path)
+    parser.add_argument('--old-layout', choices=LAYOUTS, default='koa1',
+                        help='use shared to compare runtime versions against identical KOA2 data')
     parser.add_argument('--new', required=True, type=Path)
-    parser.add_argument('--profile', choices=['bundled', 'local'], default='bundled')
+    parser.add_argument('--profile', choices=['bundled', 'lite', 'local'], default='bundled')
     parser.add_argument('--build', type=Path, default=ROOT / 'build')
     parser.add_argument('--out', type=Path, default=ROOT / 'build/tokenbench.json')
     parser.add_argument('--demo', type=Path)

@@ -5,7 +5,7 @@ from threading import Barrier
 import tempfile
 import time
 from contract import fingerprint
-from server import PROFILE, count, docs, expect_error, server
+from server import PROFILE, count, docs, expect_error, info, server
 
 LIB = PROFILE['RS_KO_LIBRARY']
 DICT = PROFILE['RS_KO_DICTIONARY']
@@ -15,9 +15,14 @@ ENTRIES = int.from_bytes(IMAGE[4:8], 'little')
 PROFILE_ID = fingerprint(IMAGE)
 
 
-def check(c, mode, loaded, failures=0):
+def check(c, mode, loaded, failures=0, suppressed=0):
     expected = {
         'search_ko_load_mode': mode,
+        'search_ko_tokenizer_version': 2 if loaded else 0,
+        'search_ko_load_suppressed': suppressed,
+        'search_ko_skipped_tokens': 0,
+        'search_ko_invalid_inputs': 0,
+        'search_ko_limit_errors': 0,
         'search_ko_loaded': int(loaded),
         'search_ko_load_count': int(loaded),
         'search_ko_load_failures': failures,
@@ -43,6 +48,12 @@ def create(c, index='ko'):
 
 
 def exercise(c):
+    for _ in range(500):
+        if not int(info(c, 'ko')['indexing']):
+            break
+        time.sleep(.01)
+    else:
+        raise AssertionError('initial scan is still running')
     c.hset('d:1', 'body', '공부했다')
     assert docs(c, 'ko', '공부') == ['d:1']
     assert count(c, 'ko', '공부하다') == 1
@@ -68,7 +79,7 @@ def lazy():
         for k, v in dict(PATHS, **{'load-mode': 'eager'}).items():
             msg = expect_error(c, 'CONFIG', 'SET', 'search-ko-'+k, v)
             assert 'immutable' in msg.lower(), msg
-        c.execute_command('FT.CREATE','en','PREFIX',1,'en:','LANGUAGE','english','SCHEMA','body','TEXT')
+        c.execute_command('FT.CREATE','en','PREFIX',1,'en:','LANGUAGE','english','SKIPINITIALSCAN','SCHEMA','body','TEXT')
         c.hset('en:1', 'body', 'studied')
         assert docs(c, 'en', 'study') == ['en:1']
         expect_error(c, 'FT.SEARCH','en','공부','LANGUAGE','ko')
@@ -100,7 +111,7 @@ def existing_hashes():
         check(c,'lazy',False)
         assert create(c)=='OK'
         for _ in range(500):
-            if docs(c,'ko','공부') == ['d:1']:
+            if not int(info(c,'ko')['indexing']) and docs(c,'ko','공부') == ['d:1']:
                 break
             time.sleep(.01)
         else:
@@ -145,6 +156,22 @@ def failures():
                 raise AssertionError(options)
         except RuntimeError as exc:
             assert 'Invalid Banjeol' in str(exc), str(exc)
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = Path(tmp)/'corrupt'
+        bad.write_bytes(IMAGE[:-1]+bytes([IMAGE[-1]^1]))
+        with server(config={'dictionary':str(bad)}) as c:
+            for i in range(10):
+                expect_error(c,'FT.CREATE','ko','LANGUAGE','ko','SCHEMA','body','TEXT')
+            check(c,'lazy',False,1,9)
+            time.sleep(1.1)
+            expect_error(c,'FT.CREATE','ko','LANGUAGE','ko','SCHEMA','body','TEXT')
+            check(c,'lazy',False,2,9)
+            good = Path(tmp)/'valid'
+            good.write_bytes(IMAGE)
+            good.replace(bad)
+            assert create(c)=='OK'
+            check(c,'lazy',True,2,9)
+    print('10 consecutive failures, cooldown, delayed retry and atomic replacement passed')
     print('malformed startup paths, delayed missing/corrupt files, retry and reuse passed')
 
 

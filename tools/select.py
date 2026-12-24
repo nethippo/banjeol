@@ -7,8 +7,8 @@ def select(source, output, full=False):
     data = Path(__file__).resolve().parents[1] / 'data'
     names = set()
     for name in (() if full else ('conversation-core.txt', 'conversation-extension.txt')):
-        names.update((data / name).read_text().splitlines())
-    pairs = (data / 'pairs.txt').read_text().splitlines()
+        names.update((data / name).read_text(encoding='utf-8').splitlines())
+    pairs = (data / 'pairs.txt').read_text(encoding='utf-8').splitlines()
     names.update(pairs)
     names.update(w + '하다' for w in pairs)
     entries = defaultdict(set)
@@ -36,4 +36,4 @@ if __name__ == '__main__':
     if args.guards:
         from compile_dict import candidates
         forms, selected, _ = candidates(args.output)
-        args.guards.write_text(''.join(w+'\n' for w in sorted((heads & forms.keys()) - selected)))
+        args.guards.write_text(''.join(w+'\n' for w in sorted((heads & forms.keys()) - selected)), encoding='utf-8')

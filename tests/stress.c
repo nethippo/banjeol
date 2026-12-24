@@ -20,7 +20,14 @@ int main(int argc, char **argv) {
     }
     size_t at = 0;
     KoTerm t;
-    while (api->next(dict, s, n, &at, 0, &t) == KO_TERM) {
+    for (;;) {
+      size_t before = at;
+      int rc = api->next(dict, s, n, &at, 0, &t);
+      if (rc == KO_LIMIT) {
+        assert(at > before && at <= n);
+        continue;
+      }
+      if (rc != KO_TERM) break;
       assert(t.start < t.end && t.end == at && at <= n);
       assert(t.length <= KO_TERM_MAX && t.surface[t.length] == 0);
       assert(api->span(s + t.start, n - t.start) == t.end - t.start);

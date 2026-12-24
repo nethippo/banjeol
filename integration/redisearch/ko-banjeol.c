@@ -11,6 +11,8 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <string.h>
 #include "query.h"
 #include "spec.h"
@@ -28,6 +30,39 @@ static KoreanMode mode;
 static RedisModuleString *libraryPath, *dictionaryPath;
 static pthread_mutex_t loadLock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_uint failures;
+static atomic_ullong suppressed, skipped, invalidInputs, limitErrors;
+// Only touched under loadLock (or during shutdown).
+typedef struct {
+  dev_t device;
+  ino_t inode;
+  off_t size;
+  time_t seconds;
+  long nanos;
+} FileVersion;
+static FileVersion failedLibrary, failedDictionary;
+static uint64_t retryAfter;
+
+static FileVersion fileVersion(const char* path) {
+  struct stat st;
+  if (stat(path, &st)) return (FileVersion){0};
+#ifdef __APPLE__
+  struct timespec mt = st.st_mtimespec;
+#else
+  struct timespec mt = st.st_mtim;
+#endif
+  return (FileVersion){st.st_dev, st.st_ino, st.st_size, mt.tv_sec, mt.tv_nsec};
+}
+
+static bool sameVersion(FileVersion a, FileVersion b) {
+  return a.device == b.device && a.inode == b.inode && a.size == b.size &&
+         a.seconds == b.seconds && a.nanos == b.nanos;
+}
+
+static uint64_t monotonicMs(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
+  return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 static atomic_uint successfulLoads;
 static void* libraryHandle;
 static const KoApi* api;
@@ -92,8 +127,11 @@ static int loadAnalyzer(void) {
   if (!handle) return REDISMODULE_ERR;
   KoGetApi getApi = (KoGetApi)(uintptr_t)dlsym(handle, "ko_get_api_v1");
   const KoApi* table = getApi ? getApi() : NULL;
-  // ABI v1 has optional callbacks after span. Check each field before dereferencing it.
-  if (!table || table->version != KO_ABI || table->size < offsetof(KoApi, stats) || !table->open ||
+  // The dictionary fingerprint alone cannot identify tokenizer semantics.
+  // A shorter ABI-v1 table predates the versioned tokenizer and requires reindexing.
+  if (!table || table->version != KO_ABI || table->size < sizeof(KoApi) ||
+      table->tokenizer_version != KO_TOKENIZER_VERSION || !table->normalize || !table->resolve ||
+      !table->stats || !table->open ||
       !table->close || !table->next || !table->fingerprint || !table->span) {
     dlclose(handle);
     return REDISMODULE_ERR;
@@ -103,17 +141,10 @@ static int loadAnalyzer(void) {
     dlclose(handle);
     return REDISMODULE_ERR;
   }
-  if (table->size >= offsetof(KoApi, stats) + sizeof(table->stats) && table->stats) {
-    table->stats(d, &entries, &imageBytes);
-  }
-  normalize = table->size >= offsetof(KoApi, normalize) + sizeof(table->normalize) &&
-                      table->normalize
-                  ? table->normalize
-                  : table->next;
+  table->stats(d, &entries, &imageBytes);
+  normalize = table->normalize;
+  resolve = table->resolve;
   libraryHandle = handle;
-  if (table->size >= offsetof(KoApi, resolve) + sizeof(table->resolve) && table->normalize) {
-    resolve = table->resolve;
-  }
   api = table;
   dictionary = d;
   atomic_fetch_add_explicit(&successfulLoads, 1, memory_order_release);
@@ -126,8 +157,22 @@ int Korean_EnsureLoaded(void) {
   if (mode == KO_DISABLED) return REDISMODULE_ERR;
   if (Korean_Ready()) return REDISMODULE_OK;
   pthread_mutex_lock(&loadLock);
-  int result = Korean_Ready() ? REDISMODULE_OK : loadAnalyzer();
-  if (result != REDISMODULE_OK) atomic_fetch_add(&failures, 1);
+  int result = REDISMODULE_OK;
+  if (!Korean_Ready()) {
+    FileVersion lib = fileVersion(pathValue(libraryPath));
+    FileVersion dict = fileVersion(pathValue(dictionaryPath));
+    uint64_t now = monotonicMs();
+    if (now && now < retryAfter && sameVersion(lib, failedLibrary) &&
+        sameVersion(dict, failedDictionary)) {
+      atomic_fetch_add(&suppressed, 1);
+      result = REDISMODULE_ERR;
+    } else if ((result = loadAnalyzer()) != REDISMODULE_OK) {
+      failedLibrary = lib;
+      failedDictionary = dict;
+      retryAfter = monotonicMs() + 1000;
+      atomic_fetch_add(&failures, 1);
+    }
+  }
   pthread_mutex_unlock(&loadLock);
   return result;
 }
@@ -156,6 +201,11 @@ void Korean_AddInfo(RedisModuleInfoCtx* ctx) {
   RedisModule_InfoAddFieldULongLong(ctx, "ko_dictionary_bytes", loaded ? imageBytes : 0);
   RedisModule_InfoAddFieldULongLong(ctx, "ko_dictionary_fingerprint",
                                     loaded ? Korean_Profile() : 0);
+  RedisModule_InfoAddFieldULongLong(ctx, "ko_tokenizer_version", loaded ? KO_TOKENIZER_VERSION : 0);
+  RedisModule_InfoAddFieldULongLong(ctx, "ko_load_suppressed", atomic_load(&suppressed));
+  RedisModule_InfoAddFieldULongLong(ctx, "ko_skipped_tokens", atomic_load(&skipped));
+  RedisModule_InfoAddFieldULongLong(ctx, "ko_invalid_inputs", atomic_load(&invalidInputs));
+  RedisModule_InfoAddFieldULongLong(ctx, "ko_limit_errors", atomic_load(&limitErrors));
   RedisModule_InfoAddFieldULongLong(ctx, "ko_load_count", loads);
   RedisModule_InfoAddFieldULongLong(ctx, "ko_load_failures", atomic_load(&failures));
 }
@@ -176,6 +226,17 @@ void Korean_Shutdown(void) {
   mode = KO_DISABLED;
   atomic_store(&successfulLoads, 0);
   atomic_store(&failures, 0);
+  atomic_store(&suppressed, 0);
+  atomic_store(&skipped, 0);
+  atomic_store(&invalidInputs, 0);
+  atomic_store(&limitErrors, 0);
+  retryAfter = 0;
+}
+
+static bool validTerm(const KoTerm* term) {
+  return term->length && term->length <= KO_TERM_MAX && term->lemma_len <= KO_KEY_MAX &&
+         term->pair_len <= KO_KEY_MAX && (!term->lemma_len || term->lemma) &&
+         (!term->pair_len || (term->pair && term->lemma_len));
 }
 
 int Korean_Next(const char* input, size_t bytes, size_t* cursor, int literal, bool lookup,
@@ -193,12 +254,35 @@ int Korean_Next(const char* input, size_t bytes, size_t* cursor, int literal, bo
   }
   if (rc != KO_TERM) return rc == KO_END && *cursor != bytes ? KO_INVALID : rc;
   if (term->start < before || term->start >= term->end || term->end != *cursor || *cursor > bytes ||
-      !term->length || term->length > KO_TERM_MAX || term->lemma_len > KO_KEY_MAX ||
-      term->pair_len > KO_KEY_MAX || (term->lemma_len && !term->lemma) ||
-      (term->pair_len && (!term->pair || !term->lemma_len))) {
+      !validTerm(term)) {
     return KO_INVALID;
   }
   return KO_TERM;
+}
+
+int Korean_DocumentNext(const char* input, size_t bytes, size_t* cursor, bool lookup, KoTerm* term) {
+  size_t before = *cursor;
+  int rc = Korean_Next(input, bytes, cursor, 0, lookup, term);
+  if (rc == KO_LIMIT && *cursor != before) {
+    if (*cursor > bytes || *cursor < before || term->start < before || term->start >= *cursor)
+      return KO_INVALID;
+    atomic_fetch_add_explicit(&skipped, 1, memory_order_relaxed);
+  }
+  return rc;
+}
+
+int Korean_Resolve(KoTerm* term) {
+  // resolve() may reset start/end. Preserve raw offsets for decomposed and joined text.
+  size_t start = term->start, end = term->end;
+  int rc = resolve(dictionary, term->surface, term->length, term);
+  term->start = start;
+  term->end = end;
+  return rc == KO_TERM && validTerm(term) ? KO_TERM : KO_INVALID;
+}
+
+void Korean_RecordError(int rc) {
+  if (rc == KO_LIMIT) atomic_fetch_add_explicit(&limitErrors, 1, memory_order_relaxed);
+  else atomic_fetch_add_explicit(&invalidInputs, 1, memory_order_relaxed);
 }
 
 size_t Korean_Span(const char* input, size_t bytes) {
@@ -212,8 +296,38 @@ static int prepareNode(QueryAST* ast, QueryNode** slot, QueryError* status) {
   QueryNode* node = *slot;
   if (!node || node->type == QN_TAG) return REDISMODULE_OK;
   if (node->type != QN_TOKEN) {
-    for (size_t i = 0; i < QueryNode_NumChildren(node); ++i) {
+    size_t count = QueryNode_NumChildren(node);
+    if (!count) return REDISMODULE_OK;
+    // Visit first, then compact. On error the AST still owns all remaining children.
+    for (size_t i = 0; i < count; ++i) {
       if (prepareNode(ast, &node->children[i], status) != REDISMODULE_OK) return REDISMODULE_ERR;
+    }
+    size_t kept = 0;
+    for (size_t i = 0; i < count; ++i) {
+      if (node->children[i]) node->children[kept++] = node->children[i];
+    }
+    if (kept != count) {
+      array_set_len(node->children, kept);
+      if (kept == 1 && node->type == QN_UNION) {
+        // The union evaluator requires two or more children. Promote the only
+        // branch, retaining the parent field scope and query weight.
+        QueryNode* child = node->children[0];
+        child->opts.fieldMask &= node->opts.fieldMask;
+        child->opts.weight *= node->opts.weight;
+        child->opts.explicitWeight |= node->opts.explicitWeight;
+        child->opts.flags |= node->opts.flags;
+        array_set_len(node->children, 0);
+        QueryNode_Free(node);
+        *slot = child;
+      } else if (!kept) {
+        if (node->type != QN_PHRASE && node->type != QN_UNION &&
+            node->type != QN_NOT && node->type != QN_OPTIONAL) {
+          QueryError_SetError(status, QUERY_ERROR_CODE_INVAL, "Empty Korean filter");
+          return REDISMODULE_ERR;
+        }
+        QueryNode_Free(node);
+        *slot = NULL;
+      }
     }
     return REDISMODULE_OK;
   }
@@ -225,6 +339,12 @@ static int prepareNode(QueryAST* ast, QueryNode** slot, QueryError* status) {
   KoTerm t;
   size_t pos = 0;
   int rc = Korean_Next(node->tn.str, node->tn.len, &pos, 1, false, &t);
+  if (rc == KO_END) {
+    QueryNode_Free(node);
+    *slot = NULL;
+    if (ast->numTokens) --ast->numTokens;
+    return REDISMODULE_OK;
+  }
   if (rc != KO_TERM) {
     QueryError_SetError(status, QUERY_ERROR_CODE_INVAL, "Invalid or oversized Korean query term");
     return REDISMODULE_ERR;
@@ -270,7 +390,11 @@ static int prepareNode(QueryAST* ast, QueryNode** slot, QueryError* status) {
 }
 
 int Korean_Prepare(QueryAST* ast, QueryError* status) {
-  return prepareNode(ast, &ast->root, status);
+  if (!ast->root) return REDISMODULE_OK;
+  int rc = prepareNode(ast, &ast->root, status);
+  // A separator-only expression, including a negated one, must never match all.
+  if (rc == REDISMODULE_OK && !ast->root) ast->root = NewQueryNode(QN_NULL);
+  return rc;
 }
 
 static void alternative(RSQueryExpanderCtx* ctx, t_fieldMask fields, bool inflected,

@@ -8,6 +8,8 @@
 
 > **Prerequisite for Redis** · This project supplies `LANGUAGE ko` and `search-ko-*` through a [patch to RediSearch](integration/redisearch-024cf2f51.patch). Use the patched module for the Redis examples. You can run the standalone analyzer without Redis.
 
+> **Dictionary change** · `bundled` now contains 12,000 headwords. Use `lite` to restore v2 snapshots from the previous 1,496-headword default. Reindex source HASH records on a fresh instance when changing mappings. See [verification and migration (Korean)](reports/dictionary-profiles/README.md).
+
 ## Why Banjeol?
 
 A customer looking for `결제` (payment) may want both “결제를 취소했어요” (I cancelled the payment) and “카드로 결제했습니다” (I paid by card). Splitting text on whitespace leaves particles and verb endings attached to words. A prefix query can recover those forms, but it can also match unrelated compounds.
@@ -25,51 +27,28 @@ The [RediSearch integration](integration/redisearch/ko-banjeol.c) calls the anal
 
 ## Linux binary downloads
 
-Run `uname -m` in the Linux environment that will run Redis. Choose a package built on Ubuntu 24.04 below. The downloads require access to this private repository.
+**Tokenizer v2 requires the matching Search module and a fresh Korean index.** The [earlier GitHub packages](https://github.com/nethippo/banjeol/releases/tag/koa2-linux-1) contain tokenizer v1. Keep them with their original module for rollback. See the [migration procedure](reports/tokenizer-v2/README.en.md) before upgrading.
 
-| `uname -m` | Download |
-|---|---|
-| `x86_64` | [Intel / AMD x64 (amd64)](https://github.com/nethippo/banjeol/releases/download/koa2-linux-1/banjeol-koa2-linux-amd64.tar.gz) |
-| `aarch64` | [ARM64 (arm64)](https://github.com/nethippo/banjeol/releases/download/koa2-linux-1/banjeol-koa2-linux-arm64.tar.gz) |
+Build the archive for your Linux CPU with the commands below on Ubuntu 24.04. The installer verifies the bundled KOA2 image. Run it against the v2 module from [Build the server](#build-the-server).
 
-[Release and SHA-256](https://github.com/nethippo/banjeol/releases/tag/koa2-linux-1) · [Checksum file](https://github.com/nethippo/banjeol/releases/download/koa2-linux-1/SHA256SUMS)
-
-Each archive contains `build/libbanjeol.so.1`, `data/ko-bundled.koa2`, the C header, tests and the installer. **Supply Redis and a Banjeol-patched RediSearch module for the same architecture separately.** See [build the server](#build-the-server) for module instructions.
-
-<details>
-<summary>Select the CPU automatically and verify the download with GitHub CLI</summary>
-
-Sign in with GitHub CLI and start in an empty directory. The checks require Python 3.
-
-```sh
+~~~sh
 case "$(uname -m)" in
   x86_64) arch=amd64 ;;
   aarch64) arch=arm64 ;;
-  *) echo "Supported Linux CPUs: x86_64, aarch64" >&2; exit 1 ;;
+  *) exit 1 ;;
 esac
+bash tools/package_linux.sh
 pkg="banjeol-koa2-linux-$arch"
-gh release download koa2-linux-1 --repo nethippo/banjeol \
-  --pattern "$pkg.tar.gz" --pattern SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS &&
-  tar -xzf "$pkg.tar.gz" &&
-  cd "$pkg" &&
-  sha256sum --check SHA256SUMS &&
-  python3 -B tools/redis_install.py --check
-```
-
-After verification, replace `/path/to/direct.so` with the actual path to the patched module. Choose a new installation directory.
-
-```sh
-python3 -B tools/redis_install.py --module /path/to/direct.so --prefix "$PWD/redis-koa2"
-```
-
-Follow [Linux installation](#linux-installation) to apply the printed `include` directive. The binary package works without recompiling Banjeol. To make your own archive, use the [packaging script](tools/package_linux.sh).
-
-</details>
+tar -xzf "build/$pkg.tar.gz"
+cd "$pkg"
+sha256sum -c SHA256SUMS
+python3 -B tools/redis_install.py --check
+python3 -B tools/redis_install.py --module /path/to/direct.so --prefix "$PWD/redis-koa2-v2"
+~~~
 
 ## Download KOA2
 
-You need Git access, Make, a C11 compiler and Python 3. Cloning the default branch, `main`, downloads the [bundled KOA2 dictionary](data/ko-bundled.koa2) with the source. Authenticate with a GitHub account that has access to the private repository. If you have a source archive, extract it and start with `make redis-check` in its root directory.
+You need Git, Make, a C11 compiler and Python 3. Cloning the default branch, `main`, downloads the [bundled KOA2 dictionary](data/ko-bundled.koa2) and the [lite dictionary](data/ko-lite.koa2) with the source. If you have a source archive, extract it and start with `make redis-check` in its root directory.
 
 ```sh
 git clone https://github.com/nethippo/banjeol.git
@@ -77,17 +56,24 @@ cd banjeol
 make redis-check
 ```
 
-`make redis-check` builds the library, checks the format, size and [SHA-256](profile.json), and runs the [analyzer tests](tests/contract.py). Expect **KOA2 shared · 1,496 headwords · 8,183 lookup keys · 69,765 bytes** for the default `bundled` profile. Installation and lazy loading use the local file and need no further dictionary download.
+Check that `profile.json` in your source tree has `tokenizer_version` set to 2. Apply the v2 changes first if you have a v1 checkout. The installer rejects unversioned modules.
+
+`make redis-check` builds the library, checks the format, size and [SHA-256](profile.json), and runs the [analyzer tests](tests/contract.py). Expect **KOA2 shared · 12,000 headwords · 128,675 lookup keys · 524,958 bytes** for the default `bundled` profile. Installation and lazy loading use the local file and need no further dictionary download.
+
+Check the lightweight dictionary with `make redis-check REDIS_PROFILE=lite`. For the Linux archive, add `--profile lite` to the installation command. The `lite` image contains 1,496 headwords and 8,183 lookup keys in 69,765 bytes.
 
 - For a first installation, [build the server](#build-the-server) to obtain the patched module.
-- With a patched module, skip to [Linux installation](#linux-installation) or [Docker installation](#docker-installation). If you already have a KOA2-compatible library and the Banjeol integration, point `search-ko-dictionary` at the absolute path of the downloaded file.
+- Use the v2 library and module together. See [Linux installation](#linux-installation) and [Docker installation](#docker-installation).
 - When upgrading, verify that `format` in `profile.json` is `KOA2` and update the library too. Older KOA1-only libraries cannot read KOA2 files.
 
 ## Try the analyzer
 
-After the download, run these commands to try the analyzer without Redis. They rebuild the dictionary from source and compare it with the downloaded file. A successful `cmp` prints nothing.
+These commands exercise both dictionaries without Redis. They compare the installed mappings and finish with the 12,000-headword default. A successful `cmp` prints nothing.
 
 ```sh
+make check-profiles
+make PROFILE=lite check
+cmp data/ko-lite.koa2 build/ko.bin
 make PROFILE=bundled FORMAT=shared check
 cmp data/ko-bundled.koa2 build/ko.bin
 ```
@@ -142,9 +128,11 @@ docker exec -it banjeol-demo redis-cli -2 --raw
 
 ### Index four documents
 
+This example starts with an empty prefix. For existing documents, omit `SKIPINITIALSCAN` and wait for `indexing` to reach zero in `FT.INFO`.
+
 ```redis
 INFO search_ko
-FT.CREATE bj:demo ON HASH PREFIX 1 bj:doc: LANGUAGE ko STOPWORDS 0 SCHEMA body TEXT category TAG
+FT.CREATE bj:demo ON HASH PREFIX 1 bj:doc: LANGUAGE ko STOPWORDS 0 SKIPINITIALSCAN SCHEMA body TEXT category TAG
 HSET bj:doc:1 body "학생이 한국어를 공부했다" category 학습
 HSET bj:doc:2 body "한국어 공부를 시작했다" category 학습
 HSET bj:doc:3 body "공부방" category 장소
@@ -221,10 +209,13 @@ cp "$RS_MODULE" "$KO_ARTIFACTS/direct.so"
 cp "$REDIS_SRC/src/redis-server" "$REDIS_SRC/src/redis-cli" "$KO_ARTIFACTS/bin/"
 make PROFILE=bundled FORMAT=shared check
 python3 -B tests/redis_install.py
+python3 -B tests/redis_profiles.py
 python3 -B tests/loading.py
 python3 -B tests/integration.py
 python3 -B tests/examples.py
 python3 -B tests/restore.py
+python3 -B tests/tokenizer_v2.py
+python3 -B tests/dictionary_encoding.py
 python3 -B tests/load_cost.py
 ```
 
@@ -245,9 +236,11 @@ cat build/redis-koa2/banjeol.conf
 
 The [installer](tools/redis_install.py) creates a fresh `build/redis-koa2/` containing `lib/redisearch.so`, `lib/libbanjeol.so.1`, `lib/ko.bin`, `COPYING` and `banjeol.conf`. The default `bundled` profile is independent of any prior `build/ko.bin` or local dictionary sources.
 
-**To configure an existing Redis server**, choose a new location readable by its service account. For example, run `make redis-install REDIS_PREFIX=/opt/banjeol/koa2-v1` with permission to write there. Put the printed line `include "/opt/banjeol/koa2-v1/banjeol.conf"` in the target `redis.conf`. Replace any existing Search module load directive so Redis loads Search only once. Review the absolute paths and [unstable feature setting](#loading-options) before scheduling a restart. The installer leaves the running service and its configuration untouched.
+To install the previous 1,496-headword mapping into a separate directory, use `make redis-install REDIS_PROFILE=lite REDIS_PREFIX="$PWD/build/redis-koa2-lite"`.
 
-> **Existing indexes** · A Korean RDB requires a dictionary with the same mapping. Use the [extended profile](#dictionary-formats) for a server using the 12,000-headword dictionary. Reindex the original text in a fresh index when changing mappings.
+**To configure an existing Redis server**, choose a new location readable by its service account. For example, run `make redis-install REDIS_PREFIX=/opt/banjeol/koa2-v2` with permission to write there. Put the printed line `include "/opt/banjeol/koa2-v2/banjeol.conf"` in the target `redis.conf`. Replace any existing Search module load directive so Redis loads Search only once. Review the absolute paths and [unstable feature setting](#loading-options) before scheduling a restart. The installer leaves the running service and its configuration untouched.
+
+> **Existing indexes** · v2 rejects v1 Korean snapshots even with identical dictionaries. Keep the original installation intact and rebuild from the HASH records on a separate v2 instance. [Migration and rollback](reports/tokenizer-v2/README.en.md).
 
 **To try an isolated server**, use the default install path and run the commands below. The test instance only listens on a private Unix socket and has persistence disabled.
 
@@ -263,17 +256,19 @@ done
 "$KO_ARTIFACTS/bin/redis-cli" -s "$run/redis.sock" -2 --raw
 ```
 
-Continue at [index four documents](#index-four-documents). After creating the first index, check `INFO search_ko` for `search_ko_dictionary_entries:8183`, `search_ko_dictionary_bytes:69765` and `search_ko_load_failures:0`. Run `SHUTDOWN NOSAVE` **only in the CLI connected to this temporary socket** when finished. For startup issues, inspect `$run/redis.log` for incorrect paths, file permissions or a duplicate module. On a running server, check paths via `CONFIG GET search-ko-*`.
+Continue at [index four documents](#index-four-documents). After creating the first index, check `INFO search_ko` for `search_ko_dictionary_entries:128675`, `search_ko_dictionary_bytes:524958` and `search_ko_load_failures:0`. Run `SHUTDOWN NOSAVE` **only in the CLI connected to this temporary socket** when finished. For startup issues, inspect `$run/redis.log` for incorrect paths, file permissions or a duplicate module. On a running server, check paths via `CONFIG GET search-ko-*`.
+
+For `lite`, expect `search_ko_dictionary_entries:8183` and `search_ko_dictionary_bytes:69765`.
 
 ## Docker installation
 
-For your Linux architecture, use `KO_ARTIFACTS` from [build the server](#build-the-server) and a local `ubuntu:24.04` image. The [packaging script](docker/package.sh) verifies and copies the bundled KOA2 dictionary into the image. Then run the [Redis demo](#search-in-redis).
+Use the artifacts from [Build the server](#build-the-server). Docker uses a pinned Ubuntu base and installs runtime libraries from Ubuntu repositories. The build needs network access. Run the smoke tests in an isolated container.
 
 ```sh
 make redis-check
 context=$(mktemp -d)
 bash docker/package.sh "$KO_ARTIFACTS" "$context"
-docker build --network=none --pull=false -t banjeol:demo "$context"
+docker build -t banjeol:demo "$context"
 bash docker/smoke.sh banjeol:demo
 bash docker/scores.sh banjeol:demo
 ```
@@ -300,12 +295,14 @@ The process reuses the library and dictionary after loading. The three startup-o
 
 ## Dictionary formats
 
-| Profile | Headwords / keys | KOA1 (`927a5c5`) | KOA2 shared (`main`) |
+| Profile | Headwords / keys | KOA1 | KOA2 shared |
 |---|---:|---:|---:|
-| `bundled` | 1,496 / 8,183 | 190,764 B | 69,765 B |
+| `bundled` | 12,000 / 128,675 | 3,317,205 B | 524,958 B |
+| `lite` | 1,496 / 8,183 | 190,764 B | 69,765 B |
 | `local` | 12,000 / 128,672 | 3,317,139 B | 524,980 B |
 
-- The [bundled dictionary and its sources](data/README.md) are in this repository. The extended profile requires separately supplied `data/lexicon.tsv` and `data/guards.txt`. Select it with `make redis-install REDIS_PROFILE=local REDIS_PREFIX="$PWD/build/redis-koa2-local"` or, with a fresh Docker context, `REDIS_PROFILE=local bash docker/package.sh "$KO_ARTIFACTS" "$context"`. Standalone builds use `PROFILE` and Redis installations use `REDIS_PROFILE`.
+- Both [shipped profiles](data/README.md) work offline. Select `PROFILE=lite` for standalone builds, `REDIS_PROFILE=lite` for Redis installs and `REDIS_PROFILE=lite bash docker/package.sh "$KO_ARTIFACTS" "$context"` for a fresh Docker context. Both settings default to `bundled` independently.
+- The former `local` mapping requires the original `data/lexicon.tsv` and `data/guards.txt` in a source checkout. Use `make redis-install REDIS_PROFILE=local REDIS_PREFIX="$PWD/build/redis-koa2-local"` for that exact mapping. Changing to the new 12,000-headword default still requires reindexing.
 - The build produces `build/ko.bin` and either `build/libbanjeol.so.1` (Linux) or `build/libbanjeol.1.dylib` (macOS). Check the file sizes and SHA-256 values in [profile.json](profile.json) for your checkout. RDB restore rejects a different dictionary mapping fingerprint. When mappings change, use a fresh process and reindex the original text into a new index.
 - The KOA2 library also reads KOA1. Run `make PROFILE=bundled compare` to compare five layouts or use the `layouts` target to generate them. The `legacy` target writes a separate `build/ko-bundled-koa1.bin`. To generate a KOA1 `ko.bin`, use `make PROFILE=bundled FORMAT=koa1 check`. The standalone generator defaults to KOA1.
 - Additional checks include `make PROFILE=bundled sanitize`, `make PROFILE=bundled callbench` and, with GNU ld on Linux, `make PROFILE=bundled memory`.
@@ -320,6 +317,7 @@ The process reuses the library and dictionary after loading. The three startup-o
 
 | Question | Reading |
 |---|---|
+| How do the two dictionaries compare? | [12,000 vs 1,496 headwords (Korean)](reports/dictionary-profiles/README.md) |
 | How do prefix, synonym and Korean queries compare? | [Redis Search results](reports/redis-search/README.md) · [English PDF](reports/redis-search/banjeol-redis-search-en.pdf) |
 | How much smaller is the dictionary and what happened to request latency? | [KOA2 benchmarks (Korean)](https://github.com/nethippo/banjeol/blob/930bd1d02c362af20997ab05c70be86dcbbfd88e/reports/koa2/README.md) |
 | Do lemmas in embedding inputs affect rankings? | [English paper (PDF)](reports/korean-retrieval/banjeol-retrieval-en.pdf) · [LaTeX](reports/korean-retrieval/banjeol-retrieval-en.tex) · [Relevance labels](reports/korean-retrieval/relevance.csv) |

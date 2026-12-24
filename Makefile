@@ -6,37 +6,41 @@ LIB = build/libbanjeol.1.dylib
 LINK = -dynamiclib -Wl,-install_name,@rpath/libbanjeol.1.dylib
 else
 LIB = build/libbanjeol.so.1
+HARDEN = -fstack-protector-strong -D_FORTIFY_SOURCE=2
 LINK = -shared -Wl,-soname,libbanjeol.so.1 -Wl,-z,relro,-z,now
 endif
 FORMAT ?= shared
 FORMATS = koa1 utf8 u16 suffix shared
-# Keep custom and bundled dictionary builds distinct, even after switching profiles.
-PROFILE ?= $(if $(wildcard data/lexicon.tsv),local,bundled)
-ifeq ($(PROFILE),local)
-LEXICON = data/lexicon.tsv
-GUARDS = data/guards.txt
-else ifeq ($(PROFILE),bundled)
-LEXICON = data/seed.tsv
-GUARDS = data/seed-guards.txt
+# Private inputs must never change the default mapping or its RDB fingerprint.
+PROFILE ?= bundled
+ifeq ($(PROFILE),bundled)
+DICT_INPUTS = data/ko-bundled.koa2 profile.json
+else ifeq ($(PROFILE),lite)
+DICT_INPUTS = data/seed.tsv data/seed-guards.txt data/rules.txt data/pairs.txt
+else ifeq ($(PROFILE),local)
+DICT_INPUTS = data/lexicon.tsv data/guards.txt data/rules.txt data/pairs.txt
 else
-$(error PROFILE must be bundled or local)
+$(error PROFILE must be bundled, lite or local)
 endif
 .PHONY: all check sanitize FORCE
 
 all: $(LIB) build/ko.bin
 build:
 	mkdir -p $@
-build/ko-$(PROFILE)-%.bin: tools/compile_dict.py tools/koa2.py $(LEXICON) $(GUARDS) data/rules.txt data/pairs.txt | build
-	python3 -B $< $@ --source $(LEXICON) --guards $(GUARDS) --format $*
+build/ko-$(PROFILE)-%.bin: tools/compile_dict.py tools/koa2.py $(DICT_INPUTS) Makefile | build
+	python3 -B $< $@ --profile $(PROFILE) --format $*
 build/ko.bin: build/ko-$(PROFILE)-$(FORMAT).bin FORCE
 	@cmp -s $< $@ || cp $< $@
-.PHONY: layouts legacy compare
+.PHONY: layouts legacy compare check-profiles
+check-profiles: $(LIB)
+	python3 -B tests/profiles.py $(LIB)
+
 layouts: $(foreach f,$(FORMATS),build/ko-$(PROFILE)-$(f).bin)
 legacy: build/ko-$(PROFILE)-koa1.bin
 compare: $(LIB) layouts
 	python3 -B tests/koa2.py $(LIB) $(foreach f,$(FORMATS),build/ko-$(PROFILE)-$(f).bin)
 $(LIB): src/ko.c src/compact.h include/ko_api.h | build
-	$(CC) $(CFLAGS) $(FLAGS) $(LINK) $< -o $@
+	$(CC) $(CFLAGS) $(FLAGS) $(HARDEN) $(LINK) $< -o $@
 check: all
 	python3 -B tests/contract.py $(LIB) build/ko.bin
 sanitize: build/ko.bin

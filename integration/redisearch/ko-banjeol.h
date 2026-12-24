@@ -18,9 +18,13 @@ void Korean_Shutdown(void);
 int Korean_Init(void);
 bool Korean_Ready(void);
 unsigned Korean_Profile(void);
-// lookup=false requests normalization only. Legacy libraries may still populate the lemma.
+// lookup=false requests normalization only.
 int Korean_Next(const char* input, size_t bytes, size_t* cursor, int literal, bool lookup,
                 KoTerm* term);
+// Document-only scanner. KO_LIMIT with an advanced cursor marks one skipped position.
+int Korean_DocumentNext(const char* input, size_t bytes, size_t* cursor, bool lookup, KoTerm* term);
+int Korean_Resolve(KoTerm* term);
+void Korean_RecordError(int rc);
 size_t Korean_Span(const char* input, size_t bytes);
 int Korean_Prepare(struct QueryAST* ast, struct QueryError* status);
 // Zero-initialized for one query expansion, before applying each token's requested mask.

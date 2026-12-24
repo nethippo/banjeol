@@ -1,6 +1,8 @@
 # banjeol 검증 결과
 
-[KOA2 최적화 검증](reports/koa2/README.md)에서 현재 빌드와 이전 빌드를 비교했습니다. 아래 결과는 KOA1을 사용한 이전 측정 기록입니다.
+[12,000표제어 기본 사전 검증과 사전 전환 절차](reports/dictionary-profiles/README.md)를 먼저 확인하십시오. 토큰화 v1에서 이전할 때는 [토큰화 v2 안내](reports/tokenizer-v2/README.md)도 확인하십시오.
+
+[KOA2 최적화 검증](reports/koa2/README.md)에서 토큰화 v1의 빌드를 비교했습니다. 아래 결과는 KOA1을 사용한 이전 측정 기록입니다.
 
 Redis 8.9.241 개발 빌드(`dce0c76d`)와 [RediSearch 024cf2f51](https://github.com/RediSearch/RediSearch/commit/024cf2f5133f93ce50c035915d0467b724dffdad)을 Linux ARM64에서 시험했습니다. 실험 환경의 단일 노드 HASH 인덱스가 대상입니다.
 

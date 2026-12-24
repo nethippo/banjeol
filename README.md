@@ -6,7 +6,9 @@
 
 [Linux 바이너리](#linux-바이너리-다운로드) · [KOA2 다운로드](#koa2-다운로드) · [Linux 설치](#linux-설치) · [Docker 설치](#docker-설치) · [분석기만 실행하기](#분석기만-실행하기) · [Redis에서 검색하기](#redis에서-검색하기) · [서버 빌드](#서버-빌드) · [지원 범위](#지원-범위) · [실험 결과](#실험-결과)
 
-> **시작 전에** · 한국어 인덱스에는 이 저장소의 [연동 패치](integration/redisearch-024cf2f51.patch)를 적용한 RediSearch가 필요합니다. `LANGUAGE ko`와 `search-ko-*`는 이 빌드에서 제공하는 기능입니다. 독립 분석기는 Redis 없이도 실행할 수 있습니다.
+> **시작 전에** · 한국어 인덱스에는 이 저장소의 [연동 패치](integration/redisearch-024cf2f51.patch)를 적용한 RediSearch가 필요합니다. `LANGUAGE ko`와 `search-ko-*`는 이 빌드에서 제공하는 기능입니다. 독립 분석기는 Redis 없이도 실행할 수 있습니다. **v1 사용자는 [재색인 안내](reports/tokenizer-v2/README.md)를 먼저 확인하십시오.**
+
+> **사전 변경** · 새 기본값 `bundled`는 표제어 12,000개입니다. 기존 1,496표제어 v2 RDB를 복원하려면 `lite`를 선택하십시오. 사전을 변경할 때는 원본 HASH를 별도 서버에 재색인하십시오. [검증 결과와 이전 절차](reports/dictionary-profiles/README.md)를 참고하십시오.
 
 ## 왜 반절을 만들었나요?
 
@@ -25,51 +27,28 @@
 
 ## Linux 바이너리 다운로드
 
-Ubuntu 24.04에서 빌드한 반절 라이브러리와 KOA2 기본 사전을 선택하실 수 있습니다. Redis가 실행될 Linux 환경에서 `uname -m`으로 확인하십시오. 비공개 저장소 접근 권한이 필요합니다.
+**토큰화 규칙 v2는 같은 버전의 Search 모듈과 새 한국어 인덱스가 필요합니다.** [기존 GitHub 패키지](https://github.com/nethippo/banjeol/releases/tag/koa2-linux-1)는 v1입니다. 이전 모듈과 함께 복구용으로 보관하십시오. 업그레이드 전에 [이전 방법과 검증 결과](reports/tokenizer-v2/README.md)를 확인하십시오.
 
-| `uname -m` 결과 | 다운로드 |
-|---|---|
-| `x86_64` | [Intel / AMD x64 (amd64)](https://github.com/nethippo/banjeol/releases/download/koa2-linux-1/banjeol-koa2-linux-amd64.tar.gz) |
-| `aarch64` | [ARM64 (arm64)](https://github.com/nethippo/banjeol/releases/download/koa2-linux-1/banjeol-koa2-linux-arm64.tar.gz) |
+Ubuntu 24.04에서 아래 명령으로 현재 CPU용 패키지를 만들 수 있습니다. 설치 도구가 동봉된 KOA2 사전을 검증합니다. [서버 빌드](#서버-빌드)에서 만든 v2 모듈 경로를 지정하십시오.
 
-[릴리스 및 SHA-256](https://github.com/nethippo/banjeol/releases/tag/koa2-linux-1) · [체크섬 파일](https://github.com/nethippo/banjeol/releases/download/koa2-linux-1/SHA256SUMS)
-
-각 패키지에는 `build/libbanjeol.so.1`, `data/ko-bundled.koa2`, C 헤더, 검사·설치 도구가 들어 있습니다. **Redis 서버와 같은 아키텍처용 반절 패치 RediSearch 모듈은 별도로 준비하십시오.** [서버 빌드](#서버-빌드)에서 모듈을 만들 수 있습니다.
-
-<details>
-<summary>GitHub CLI로 CPU에 맞는 패키지를 자동 선택하고 검증하기</summary>
-
-GitHub CLI에 로그인한 뒤 빈 디렉터리에서 실행하십시오. 검사에는 Python 3이 필요합니다.
-
-```sh
+~~~sh
 case "$(uname -m)" in
   x86_64) arch=amd64 ;;
   aarch64) arch=arm64 ;;
-  *) echo "Supported Linux CPUs: x86_64, aarch64" >&2; exit 1 ;;
+  *) exit 1 ;;
 esac
+bash tools/package_linux.sh
 pkg="banjeol-koa2-linux-$arch"
-gh release download koa2-linux-1 --repo nethippo/banjeol \
-  --pattern "$pkg.tar.gz" --pattern SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS &&
-  tar -xzf "$pkg.tar.gz" &&
-  cd "$pkg" &&
-  sha256sum --check SHA256SUMS &&
-  python3 -B tools/redis_install.py --check
-```
-
-검사에 성공하면 `/path/to/direct.so`를 패치된 모듈의 실제 경로로 교체해 실행하십시오. 설치 위치는 새 디렉터리여야 합니다.
-
-```sh
-python3 -B tools/redis_install.py --module /path/to/direct.so --prefix "$PWD/redis-koa2"
-```
-
-명령이 출력한 `include` 한 줄을 [Linux 설치 안내](#linux-설치)에 따라 적용하십시오. 이 경로에서는 반절을 다시 컴파일할 필요가 없습니다. [패키지 생성 도구](tools/package_linux.sh)로 직접 빌드할 수도 있습니다.
-
-</details>
+tar -xzf "build/$pkg.tar.gz"
+cd "$pkg"
+sha256sum -c SHA256SUMS
+python3 -B tools/redis_install.py --check
+python3 -B tools/redis_install.py --module /path/to/direct.so --prefix "$PWD/redis-koa2-v2"
+~~~
 
 ## KOA2 다운로드
 
-Git 접근 권한, Make, C11 컴파일러와 Python 3을 준비합니다. 아래 명령으로 기본 브랜치 `main`을 복제하면 [KOA2 기본 사전](data/ko-bundled.koa2)이 함께 내려옵니다. 소스 압축 파일을 받으셨다면 압축을 풀고 저장소 루트에서 `make redis-check`부터 실행하십시오. 이 저장소는 비공개이므로 GitHub에서 접근 권한을 부여받은 계정으로 인증하십시오.
+Git, Make, C11 컴파일러와 Python 3을 준비합니다. 아래 명령으로 기본 브랜치 `main`을 복제하면 [KOA2 기본 사전](data/ko-bundled.koa2)과 [경량 사전](data/ko-lite.koa2)이 함께 내려옵니다. 소스 압축 파일을 받으셨다면 압축을 풀고 저장소 루트에서 `make redis-check`부터 실행하십시오.
 
 ```sh
 git clone https://github.com/nethippo/banjeol.git
@@ -77,17 +56,24 @@ cd banjeol
 make redis-check
 ```
 
-`make redis-check`는 라이브러리를 빌드하고 사전 형식, 크기, [SHA-256](profile.json)과 [분석 결과](tests/contract.py)를 확인합니다. 정상이라면 **KOA2 shared · 1,496개 표제어 · 8,183개 검색 키 · 69,765바이트**인 `bundled` 사전을 사용합니다. 이후 설치와 로딩에는 사전 다운로드를 위한 네트워크 연결이 필요하지 않습니다.
+사용할 소스의 `profile.json`에서 `tokenizer_version`이 2인지 확인하십시오. v1 체크아웃을 사용 중이면 먼저 v2 변경을 적용하십시오. 이전 버전 모듈은 설치 대상에서 제외됩니다.
+
+`make redis-check`는 라이브러리를 빌드하고 사전 형식, 크기, [SHA-256](profile.json)과 [분석 결과](tests/contract.py)를 확인합니다. 정상이라면 **KOA2 shared · 12,000개 표제어 · 128,675개 검색 키 · 524,958바이트**인 `bundled` 사전을 사용합니다. 이후 설치와 로딩에는 사전 다운로드를 위한 네트워크 연결이 필요하지 않습니다.
+
+경량 사전은 `make redis-check REDIS_PROFILE=lite`로 확인합니다. Linux 압축 패키지를 사용하시면 설치 명령에 `--profile lite`를 추가하십시오. `lite`는 표제어 1,496개, 검색 키 8,183개, 69,765바이트입니다.
 
 - 처음 설치하시면 [서버 빌드](#서버-빌드)에서 한국어 패치를 적용한 모듈을 준비합니다.
-- 패치한 모듈이 있으면 [Linux 설치](#linux-설치) 또는 [Docker 설치](#docker-설치)로 이동합니다. KOA2 호환 라이브러리와 반절 연동 모듈이 이미 있다면 `search-ko-dictionary`에 내려받은 사전의 절대 경로를 지정하십시오.
+- v2 분석기와 모듈을 함께 사용하십시오. [Linux 설치](#linux-설치) 또는 [Docker 설치](#docker-설치)를 참고하십시오.
 - 기존 설치를 갱신할 때는 `profile.json`의 `format`이 `KOA2`인지 확인하고 라이브러리도 함께 갱신하십시오. 이전 KOA1 전용 라이브러리는 KOA2 파일을 읽을 수 없습니다.
 
 ## 분석기만 실행하기
 
-Redis 없이 확인하려면 위 다운로드 단계에 이어 다음 명령을 실행합니다. 원본으로 사전을 다시 만들고 내려받은 파일과 비교합니다. 두 파일이 같으면 `cmp`는 아무것도 출력하지 않습니다.
+Redis 없이 두 사전을 검사합니다. 경량 사전의 검색 키와 표제어·파생어 연결을 기본 사전과 비교하고, 마지막에는 기본 사전을 선택합니다. 파일이 같으면 `cmp`는 아무것도 출력하지 않습니다.
 
 ```sh
+make check-profiles
+make PROFILE=lite check
+cmp data/ko-lite.koa2 build/ko.bin
 make PROFILE=bundled FORMAT=shared check
 cmp data/ko-bundled.koa2 build/ko.bin
 ```
@@ -142,9 +128,11 @@ docker exec -it banjeol-demo redis-cli -2 --raw
 
 ### 문서 네 개 저장하기
 
+아래 예제에서는 빈 접두어에 새 문서를 넣습니다. 기존 문서를 색인할 때는 `SKIPINITIALSCAN`을 빼고 `FT.INFO`의 `indexing`이 0이 될 때까지 기다리십시오.
+
 ```redis
 INFO search_ko
-FT.CREATE bj:demo ON HASH PREFIX 1 bj:doc: LANGUAGE ko STOPWORDS 0 SCHEMA body TEXT category TAG
+FT.CREATE bj:demo ON HASH PREFIX 1 bj:doc: LANGUAGE ko STOPWORDS 0 SKIPINITIALSCAN SCHEMA body TEXT category TAG
 HSET bj:doc:1 body "학생이 한국어를 공부했다" category 학습
 HSET bj:doc:2 body "한국어 공부를 시작했다" category 학습
 HSET bj:doc:3 body "공부방" category 장소
@@ -221,10 +209,13 @@ cp "$RS_MODULE" "$KO_ARTIFACTS/direct.so"
 cp "$REDIS_SRC/src/redis-server" "$REDIS_SRC/src/redis-cli" "$KO_ARTIFACTS/bin/"
 make PROFILE=bundled FORMAT=shared check
 python3 -B tests/redis_install.py
+python3 -B tests/redis_profiles.py
 python3 -B tests/loading.py
 python3 -B tests/integration.py
 python3 -B tests/examples.py
 python3 -B tests/restore.py
+python3 -B tests/tokenizer_v2.py
+python3 -B tests/dictionary_encoding.py
 python3 -B tests/load_cost.py
 ```
 
@@ -245,9 +236,11 @@ cat build/redis-koa2/banjeol.conf
 
 [설치 도구](tools/redis_install.py)는 새 디렉터리 `build/redis-koa2/`에 `lib/redisearch.so`, `lib/libbanjeol.so.1`, `lib/ko.bin`, `COPYING`, `banjeol.conf`를 준비합니다. 기본값은 `bundled`입니다. `build/ko.bin`에 남은 이전 사전이나 개인 확장 사전을 자동 선택하지 않습니다.
 
-**기존 Redis에 연결하려면** 서비스 계정이 읽을 수 있는 새 경로를 `make redis-install REDIS_PREFIX=/opt/banjeol/koa2-v1`처럼 지정해 한 번 설치합니다. 설치 경로에 쓰기 권한이 필요합니다. 설치 명령이 출력한 `include "/opt/banjeol/koa2-v1/banjeol.conf"` 한 줄을 대상 `redis.conf`에 넣으십시오. 기존 Search 모듈 로드 구문이 있다면 해당 구문을 교체하여 한 번만 로드합니다. 파일의 절대 경로와 [실험 기능 설정](#로딩-설정)을 검토한 뒤 계획한 시점에 재시작하십시오. 설치 도구는 실행 중인 서비스를 수정하거나 재시작하지 않습니다.
+기존 1,496표제어 사전을 별도 경로에 설치하려면 `make redis-install REDIS_PROFILE=lite REDIS_PREFIX="$PWD/build/redis-koa2-lite"`를 사용하십시오.
 
-> **기존 인덱스 확인** · 확장 사전으로 만든 한국어 RDB에는 같은 매핑의 사전이 필요합니다. 표제어 12,000개 사전을 사용하는 서버는 [확장 프로필](#사전과-호환성)을 선택하십시오. 매핑을 바꿀 때는 원문에서 새 인덱스를 만드십시오.
+**기존 Redis에 연결하려면** 서비스 계정이 읽을 수 있는 새 경로를 `make redis-install REDIS_PREFIX=/opt/banjeol/koa2-v2`처럼 지정해 한 번 설치합니다. 설치 경로에 쓰기 권한이 필요합니다. 설치 명령이 출력한 `include "/opt/banjeol/koa2-v2/banjeol.conf"` 한 줄을 대상 `redis.conf`에 넣으십시오. 기존 Search 모듈 로드 구문이 있다면 해당 구문을 교체하여 한 번만 로드합니다. 파일의 절대 경로와 [실험 기능 설정](#로딩-설정)을 검토한 뒤 계획한 시점에 재시작하십시오. 설치 도구는 실행 중인 서비스를 수정하거나 재시작하지 않습니다.
+
+> **기존 인덱스 확인** · v1 한국어 인덱스가 있는 RDB는 사전이 같아도 v2에서 거부됩니다. 원래 환경을 보존하고 별도 v2 인스턴스에 HASH 원문으로 다시 색인하십시오. [이전 및 복귀 절차](reports/tokenizer-v2/README.md)를 참고하십시오.
 
 **별도 서버로 시험하려면** 기본 설치 경로를 사용해 아래 명령을 실행합니다. 이 서버는 전용 유닉스 소켓만 사용하며 영속화를 끕니다.
 
@@ -263,17 +256,19 @@ done
 "$KO_ARTIFACTS/bin/redis-cli" -s "$run/redis.sock" -2 --raw
 ```
 
-[문서 네 개 저장하기](#문서-네-개-저장하기)부터 실행하십시오. 첫 인덱스 생성 후 `INFO search_ko`에서 `search_ko_dictionary_entries:8183`, `search_ko_dictionary_bytes:69765`, `search_ko_load_failures:0`을 확인합니다. 시험을 마치면 **이 임시 소켓에 연결된 CLI에서만** `SHUTDOWN NOSAVE`로 종료합니다. 기동에 실패하면 `$run/redis.log`에서 경로, 파일 권한과 모듈 중복 로드 오류를 확인합니다. 서버가 실행 중이면 `CONFIG GET search-ko-*`로 실제 경로를 확인합니다.
+[문서 네 개 저장하기](#문서-네-개-저장하기)부터 실행하십시오. 첫 인덱스 생성 후 `INFO search_ko`에서 `search_ko_dictionary_entries:128675`, `search_ko_dictionary_bytes:524958`, `search_ko_load_failures:0`을 확인합니다. 시험을 마치면 **이 임시 소켓에 연결된 CLI에서만** `SHUTDOWN NOSAVE`로 종료합니다. 기동에 실패하면 `$run/redis.log`에서 경로, 파일 권한과 모듈 중복 로드 오류를 확인합니다. 서버가 실행 중이면 `CONFIG GET search-ko-*`로 실제 경로를 확인합니다.
+
+`lite`를 설치한 경우 `search_ko_dictionary_entries:8183`과 `search_ko_dictionary_bytes:69765`가 표시됩니다.
 
 ## Docker 설치
 
-대상 Linux 아키텍처에 맞는 [서버 빌드](#서버-빌드)의 `KO_ARTIFACTS`와 로컬 `ubuntu:24.04` 이미지를 준비합니다. [패키지 도구](docker/package.sh)는 기본 KOA2 사전을 검증해 이미지에 넣습니다. 빌드가 끝나면 [Redis에서 검색하기](#redis에서-검색하기)로 이동하십시오.
+[서버 빌드](#서버-빌드)에서 준비한 파일을 사용합니다. Ubuntu 베이스 이미지는 다이제스트로 고정하고 OpenSSL 등은 Ubuntu 패키지로 설치하므로 이미지 빌드에 네트워크가 필요합니다. 완성된 이미지는 네트워크가 격리된 환경에서 검사합니다.
 
 ```sh
 make redis-check
 context=$(mktemp -d)
 bash docker/package.sh "$KO_ARTIFACTS" "$context"
-docker build --network=none --pull=false -t banjeol:demo "$context"
+docker build -t banjeol:demo "$context"
 bash docker/smoke.sh banjeol:demo
 bash docker/scores.sh banjeol:demo
 ```
@@ -300,12 +295,14 @@ loadmodule /opt/redis/lib/redisearch.so
 
 ## 사전과 호환성
 
-| 프로필 | 표제어 / 검색 키 | KOA1 (`927a5c5`) | KOA2 shared (`main`) |
+| 프로필 | 표제어 / 검색 키 | KOA1 | KOA2 shared |
 |---|---:|---:|---:|
-| `bundled` | 1,496 / 8,183 | 190,764 B | 69,765 B |
+| `bundled` | 12,000 / 128,675 | 3,317,205 B | 524,958 B |
+| `lite` | 1,496 / 8,183 | 190,764 B | 69,765 B |
 | `local` | 12,000 / 128,672 | 3,317,139 B | 524,980 B |
 
-- [기본 사전과 출처](data/README.md)는 저장소에 있습니다. 확장 프로필은 별도로 준비한 `data/lexicon.tsv`와 `data/guards.txt`가 있어야 합니다. 두 파일은 배포하지 않습니다. 확장 사전은 `make redis-install REDIS_PROFILE=local REDIS_PREFIX="$PWD/build/redis-koa2-local"` 또는 빈 Docker 빌드 디렉터리를 준비한 뒤 `REDIS_PROFILE=local bash docker/package.sh "$KO_ARTIFACTS" "$context"`로 선택합니다. 단독 빌드의 `PROFILE`과 Redis 설치의 `REDIS_PROFILE`은 별개입니다.
+- [기본 및 경량 사전](data/README.md)은 오프라인으로 사용할 수 있습니다. 경량 사전은 단독 빌드에서 `PROFILE=lite`, Redis 설치에서 `REDIS_PROFILE=lite`, 빈 Docker 빌드 디렉터리에서 `REDIS_PROFILE=lite bash docker/package.sh "$KO_ARTIFACTS" "$context"`로 선택합니다. 두 설정은 독립적이며 각각 `bundled`가 기본입니다.
+- 이전 `local` 사전은 소스 디렉터리에 기존 `data/lexicon.tsv`와 `data/guards.txt`가 있어야 합니다. 해당 사전의 복원용 설치 명령은 `make redis-install REDIS_PROFILE=local REDIS_PREFIX="$PWD/build/redis-koa2-local"`입니다. 표제어 수가 같은 새 기본 사전으로 바꿀 때도 재색인이 필요합니다.
 - 빌드 결과는 `build/ko.bin`과 Linux의 `build/libbanjeol.so.1` 또는 macOS의 `build/libbanjeol.1.dylib`입니다. [프로필](profile.json)에서 현재 체크아웃의 파일 크기와 SHA-256을 확인할 수 있습니다. RDB를 복원할 때 논리 지문이 다른 사전은 거부합니다. 매핑을 변경하는 경우 새 프로세스에서 새 인덱스를 만들고 원문에서 다시 색인하십시오.
 - KOA2 라이브러리는 KOA1도 읽습니다. `make PROFILE=bundled compare`로 사전 형식 5개를 비교하거나 `layouts`로 파일만 만들 수 있습니다. `make PROFILE=bundled legacy`는 `build/ko-bundled-koa1.bin`을 별도로 만듭니다. `ko.bin` 자체를 KOA1로 만들려면 `make PROFILE=bundled FORMAT=koa1 check`를 사용하십시오. 생성기를 직접 호출할 때의 기본 형식은 KOA1입니다.
 - 추가 검사는 `make PROFILE=bundled sanitize`, `make PROFILE=bundled callbench`, Linux GNU ld 환경의 `make PROFILE=bundled memory`로 실행합니다.
@@ -320,6 +317,7 @@ loadmodule /opt/redis/lib/redisearch.so
 
 | 궁금한 점 | 읽어볼 자료 |
 |---|---|
+| 기본 사전과 경량 사전의 차이는 무엇인가요? | [12,000표제어 전환 검증](reports/dictionary-profiles/README.md) |
 | 일반 검색, 접두어, 동의어와 결과가 어떻게 다른가요? | [영문 Redis Search 보고서](reports/redis-search/README.md) · [PDF](reports/redis-search/banjeol-redis-search-en.pdf) |
 | 사전 크기와 요청 지연은 얼마나 달라졌나요? | [KOA2 최적화 결과](https://github.com/nethippo/banjeol/blob/930bd1d02c362af20997ab05c70be86dcbbfd88e/reports/koa2/README.md) |
 | 표제어를 임베딩 입력에 추가하면 검색 순위가 달라지나요? | [한국어 연구 보고서](reports/korean-retrieval/README.md) · [영문 PDF](reports/korean-retrieval/banjeol-retrieval-en.pdf) · [LaTeX](reports/korean-retrieval/banjeol-retrieval-en.tex) |

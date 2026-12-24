@@ -54,7 +54,7 @@ index ff19fea1f..b3649b09b 100644
    RM_TRY(
      RedisModule_RegisterNumericConfig(
 diff --git a/src/document.c b/src/document.c
-index bb0444656..80627f607 100644
+index bb0444656..fa6755f00 100644
 --- a/src/document.c
 +++ b/src/document.c
 @@ -13,6 +13,7 @@
@@ -76,7 +76,7 @@ index bb0444656..80627f607 100644
    return aCtx;
  }
 
-@@ -359,6 +362,45 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
+@@ -359,6 +362,67 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
          c = DocumentField_GetArrayValueCStr(field, &fl, i);
        }
        ForwardIndexTokenizerCtx_Init(&tokCtx, aCtx->fwIdx, c, curOffsetWriter, fs->ftId, fs->ftWeight);
@@ -85,8 +85,22 @@ index bb0444656..80627f607 100644
 +        size_t cursor = 0;
 +        int rc;
 +        const bool lookup = !(options & TOKENIZE_NOSTEM);
-+        while ((rc = Korean_Next(c, fl, &cursor, 0, lookup, &term)) == KO_TERM) {
-+          if (StopWordList_Contains(sctx->spec->stopwords, term.surface, term.length)) continue;
++        const bool checkStops = !StopWordList_IsEmpty(sctx->spec->stopwords);
++        const bool defer = lookup && checkStops && (sctx->spec->flags & Index_HasCustomStopwords);
++        for (;;) {
++          size_t before = cursor;
++          rc = Korean_DocumentNext(c, fl, &cursor, lookup && !defer, &term);
++          if (rc == KO_LIMIT && cursor > before && aCtx->totalTokens < KO_MAX_TOKENS) {
++            // Keep a positional gap without indexing the skipped bytes. Adjacent
++            // phrase matching must not bridge the omitted token.
++            Token gap = {.raw = c + term.start, .pos = ++aCtx->totalTokens};
++            writeByteOffsets(&tokCtx, &gap);
++            continue;
++          }
++          if (rc != KO_TERM) break;
++          if (checkStops && StopWordList_Contains(sctx->spec->stopwords, term.surface, term.length))
++            continue;
++          if (defer && (rc = Korean_Resolve(&term)) != KO_TERM) break;
 +          if (aCtx->totalTokens >= KO_MAX_TOKENS) {
 +            rc = KO_LIMIT;
 +            break;
@@ -109,10 +123,18 @@ index bb0444656..80627f607 100644
 +          forwardIndexTokenFunc(&tokCtx, &tok);
 +        }
 +        if (rc != KO_END) {
-+          QueryError_SetError(status, QUERY_ERROR_CODE_INVAL, "Invalid or oversized Korean text");
++          Korean_RecordError(rc);
++          QueryError_SetError(status, QUERY_ERROR_CODE_INVAL,
++                              rc == KO_LIMIT ? "Korean field or token count exceeds limit"
++                                             : "Invalid Korean text encoding");
 +          return -1;
 +        }
 +        if (!fl && indexesEmpty) {
++          if (aCtx->totalTokens >= KO_MAX_TOKENS) {
++            Korean_RecordError(KO_LIMIT);
++            QueryError_SetError(status, QUERY_ERROR_CODE_INVAL, "Korean token count exceeds limit");
++            return -1;
++          }
 +          Token empty = {.tok = "", .raw = c, .pos = ++aCtx->totalTokens};
 +          writeByteOffsets(&tokCtx, &empty);
 +          forwardIndexTokenFunc(&tokCtx, &empty);
@@ -122,7 +144,7 @@ index bb0444656..80627f607 100644
        aCtx->tokenizer->Start(aCtx->tokenizer, (char *)c, fl, options);
 
        Token tok = {0};
-@@ -383,7 +425,7 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
+@@ -383,7 +447,7 @@ FIELD_PREPROCESSOR(fulltextPreprocessor) {
        aCtx->tokenizer->ctx.lastOffset += multiTextOffsetDelta;
      }
      // Decrease the last increment
@@ -322,6 +344,33 @@ index 9c5431950..a55d52c9a 100644
    if (config_ext_load) {
      RedisModule_FreeString(ctx, config_ext_load);
      config_ext_load = NULL;
+diff --git a/src/query.c b/src/query.c
+index 76a2d3d16..a06c106c0 100644
+--- a/src/query.c
++++ b/src/query.c
+@@ -21,6 +21,7 @@
+
+ #include "geo_ffi.h"
+ #include "query.h"
++#include "ko-banjeol.h"
+ #include "doc_id_meta.h"
+ #include "config.h"
+ #include "query_error_ffi.h"
+@@ -1033,7 +1034,13 @@ static sds QueryNode_DumpSds(sds s, const IndexSpec *spec, const QueryNode *qs,
+       s = sdscat(s, "}");
+       break;
+     case QN_TOKEN:
+-      s = sdscatprintf(s, "%s%s", (qs->tn.len > 0) ? qs->tn.str : "\"\"", qs->tn.expanded ? "(expanded)" : "");
++      if (qs->tn.expanded && qs->tn.len > KO_PREFIX_LEN &&
++          !memcmp(qs->tn.str, KO_INFLECTED, KO_PREFIX_LEN)) {
++        s = sdscatprintf(s, "%s(lemma)", qs->tn.str + KO_PREFIX_LEN);
++      } else {
++        s = sdscatprintf(s, "%s%s", qs->tn.len ? qs->tn.str : "\"\"",
++                         qs->tn.expanded ? "(expanded)" : "");
++      }
+       if (qs->opts.weight != 1) {
+         s = sdscatprintf(s, " => {$weight: %g;}", qs->opts.weight);
+       }
 diff --git a/src/redisearch_rs/c_entrypoint/language_ffi/src/lib.rs b/src/redisearch_rs/c_entrypoint/language_ffi/src/lib.rs
 index a0f453d2b..d0dbbfbe6 100644
 --- a/src/redisearch_rs/c_entrypoint/language_ffi/src/lib.rs
@@ -377,6 +426,27 @@ index 7a4ebce9d..f93074fa4 100644
 
  fn as_c_str(name: *const c_char) -> Option<&'static CStr> {
      // SAFETY: the functions under test return NULL or a pointer to a static
+diff --git a/src/redisearch_rs/c_entrypoint/stopwords_ffi/src/lib.rs b/src/redisearch_rs/c_entrypoint/stopwords_ffi/src/lib.rs
+index 49af7a81d..526771bd9 100644
+--- a/src/redisearch_rs/c_entrypoint/stopwords_ffi/src/lib.rs
++++ b/src/redisearch_rs/c_entrypoint/stopwords_ffi/src/lib.rs
+@@ -203,6 +203,16 @@ pub unsafe extern "C" fn StopWordList_Contains(
+     list.words.contains(term).into()
+ }
+
++/// Whether the list is absent or empty.
++///
++/// # Safety
++/// A non-null list must be a live, immutably borrowed stopword list.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn StopWordList_IsEmpty(list: *const StopWordList) -> bool {
++    // SAFETY: the caller keeps any supplied list alive and immutable.
++    unsafe { list.as_ref() }.is_none_or(|list| list.words.is_empty())
++}
++
+ /// Retain a custom list; shared globals remain borrowed.
+ ///
+ /// # Safety
 diff --git a/src/redisearch_rs/headers/language.h b/src/redisearch_rs/headers/language.h
 index 974b0c3f6..f016d7ee0 100644
 --- a/src/redisearch_rs/headers/language.h
@@ -400,6 +470,25 @@ index 974b0c3f6..f016d7ee0 100644
  } RSLanguage;
 
  #ifdef __cplusplus
+diff --git a/src/redisearch_rs/headers/stopwords.h b/src/redisearch_rs/headers/stopwords.h
+index 34bea9113..c9085d9f5 100644
+--- a/src/redisearch_rs/headers/stopwords.h
++++ b/src/redisearch_rs/headers/stopwords.h
+@@ -58,6 +58,14 @@ struct StopWordList *DefaultStopWordList(void);
+  */
+ struct StopWordList *NewStopWordListAC(ArgsCursor *cursor);
+
++/**
++ * Whether the list is absent or empty.
++ *
++ * # Safety
++ * A non-null list must be a live, immutably borrowed stopword list.
++ */
++bool StopWordList_IsEmpty(const struct StopWordList *list);
++
+ /**
+  * Reply with the stored words as a single array, written directly through `ctx`.
+  *
 diff --git a/src/redisearch_rs/language/src/lib.rs b/src/redisearch_rs/language/src/lib.rs
 index b069f3ebe..1de272821 100644
 --- a/src/redisearch_rs/language/src/lib.rs
@@ -464,6 +553,39 @@ index f3eba56ff..0fff720a9 100644
  #[test]
  fn from_name_rejects_anything_but_a_whole_name() {
      let cases: [(&str, &[u8]); 6] = [
+diff --git a/src/redisearch_rs/query_eval/src/expansion.rs b/src/redisearch_rs/query_eval/src/expansion.rs
+index 480f54d9d..979dcc518 100644
+--- a/src/redisearch_rs/query_eval/src/expansion.rs
++++ b/src/redisearch_rs/query_eval/src/expansion.rs
+@@ -249,6 +249,13 @@ impl Expansion<'_> {
+     /// `num_docs` is the term's document count, used only on the disk path for
+     /// the IDF.
+     pub(crate) fn push_child(&mut self, num_docs: usize, term_bytes: &[u8]) -> ControlFlow<()> {
++        // Banjeol stem postings are for exact lemma expansion only. Do not let
++        // a wildcard, prefix or fuzzy walk consume a slot for an internal key.
++        if term_bytes.starts_with(b"+\x1e")
++            && self.ctx.opts().language == ffi::RSLanguage_RS_LANG_KOREAN
++        {
++            return ControlFlow::Continue(());
++        }
+         if self.cap_reached() || memory_stop(self.ctx) {
+             return ControlFlow::Break(());
+         }
+diff --git a/src/redisearch_rs/rqe_iterators/src/inverted_index/term.rs b/src/redisearch_rs/rqe_iterators/src/inverted_index/term.rs
+index 35fbf9fe4..bce7fb887 100644
+--- a/src/redisearch_rs/rqe_iterators/src/inverted_index/term.rs
++++ b/src/redisearch_rs/rqe_iterators/src/inverted_index/term.rs
+@@ -276,7 +276,9 @@ where
+     fn print_profile(&self, map: &mut redis_reply::MapBuilder<'_>, ctx: &mut ProfilePrintCtx<'_>) {
+         map.kv_simple_string(c"Type", c"TEXT");
+         if let Some(term_bytes) = self.it.query_term_bytes() {
+-            map.kv_string_buffer(c"Term", term_bytes);
++            // Expose the public lemma in FT.PROFILE, as in FT.EXPLAIN.
++            let label = term_bytes.strip_prefix(b"+\x1e").unwrap_or(term_bytes);
++            map.kv_string_buffer(c"Term", label);
+         }
+         ctx.print_optional_counters(map);
+         ctx.print_estimated(map);
 diff --git a/src/redisearch_rs/stemmer/tests/integration/snowball.rs b/src/redisearch_rs/stemmer/tests/integration/snowball.rs
 index 51aa4fa35..fa4178f08 100644
 --- a/src/redisearch_rs/stemmer/tests/integration/snowball.rs
@@ -477,7 +599,7 @@ index 51aa4fa35..fa4178f08 100644
 
  #[test]
 diff --git a/src/rules.c b/src/rules.c
-index 823425091..28ddab5fd 100644
+index 823425091..1fb592aaa 100644
 --- a/src/rules.c
 +++ b/src/rules.c
 @@ -7,6 +7,11 @@
@@ -488,7 +610,7 @@ index 823425091..28ddab5fd 100644
 +
 +// Private prototype only. Keep every pre-existing language value unchanged.
 +// Reject a legacy untagged Korean value and unknown profile versions on load.
-+#define KO_RDB_V1 (UINT64_C(0x4b4f0100) << 32)
++#define KO_RDB_TAG ((UINT64_C(0x4b4f0000) | (KO_TOKENIZER_VERSION << 8)) << 32)
 
  #include <stdint.h>
  #include <string.h>
@@ -521,12 +643,12 @@ index 823425091..28ddab5fd 100644
    if (lang == RS_LANG_UNSUPPORTED) {
      const bool hide = RSGlobalConfig.hideUserDataFromLog;
      RedisModule_Log(ctx, "warning", "invalid language for key %s",
-@@ -532,7 +545,17 @@ int SchemaRule_RdbLoad(StrongRef ref, RedisModuleIO *rdb, int encver, QueryError
+@@ -532,7 +545,22 @@ int SchemaRule_RdbLoad(StrongRef ref, RedisModuleIO *rdb, int encver, QueryError
    }
    score_default = LoadDouble_IOError(rdb, goto cleanup);
    lang_default_u64 = LoadUnsigned_IOError(rdb, goto cleanup);
 -  if (lang_default_u64 >= RS_LANG_UNSUPPORTED) {
-+  if ((lang_default_u64 & (UINT64_MAX << 32)) == KO_RDB_V1) {
++  if ((lang_default_u64 & (UINT64_MAX << 32)) == KO_RDB_TAG) {
 +    if (!RSGlobalConfig.enableUnstableFeatures || args.lang_field || !args.type ||
 +        strcasecmp(args.type, "HASH") != 0 || Korean_EnsureLoaded() != REDISMODULE_OK ||
 +        (uint32_t)lang_default_u64 != Korean_Profile()) {
@@ -536,18 +658,23 @@ index 823425091..28ddab5fd 100644
 +      goto cleanup;
 +    }
 +    lang_default_u64 = RS_LANG_KOREAN;
++  } else if ((lang_default_u64 >> 48) == 0x4b4f) {
++    QueryError_SetError(status, QUERY_ERROR_CODE_PARSE_ARGS,
++                        "RDB Load: incompatible Korean tokenizer version, reindex from HASH data");
++    ret = REDISMODULE_ERR;
++    goto cleanup;
 +  } else if (lang_default_u64 >= RS_LANG_KOREAN) {
      QueryError_SetWithoutUserDataFmt(status, QUERY_ERROR_CODE_PARSE_ARGS,
                                       "RDB Load: Invalid default language (%llu)",
                                       (unsigned long long)lang_default_u64);
-@@ -620,7 +643,11 @@ void SchemaRule_RdbSave(SchemaRule *rule, RedisModuleIO *rdb) {
+@@ -620,7 +648,11 @@ void SchemaRule_RdbSave(SchemaRule *rule, RedisModuleIO *rdb) {
      RedisModule_SaveUnsigned(rdb, 0);
    }
    RedisModule_SaveDouble(rdb, rule->score_default);
 -  RedisModule_SaveUnsigned(rdb, rule->lang_default);
 +  uint64_t language = rule->lang_default;
 +  if (language == RS_LANG_KOREAN) {
-+    language = KO_RDB_V1 | Korean_Profile();
++    language = KO_RDB_TAG | Korean_Profile();
 +  }
 +  RedisModule_SaveUnsigned(rdb, language);
    RedisModule_SaveUnsigned(rdb, rule->index_all);
@@ -604,6 +731,30 @@ index f71cadeba..605ffcbcf 100644
    // Store on disk if we're on Flex.
    if (isSpecOnDisk(spec)) {
      RS_ASSERT(disk_db);
+diff --git a/src/spell_check.c b/src/spell_check.c
+index 0cb74ff3f..5773f53a7 100644
+--- a/src/spell_check.c
++++ b/src/spell_check.c
+@@ -7,6 +7,8 @@
+  * GNU Affero General Public License v3 (AGPLv3).
+ */
+ #include "spell_check.h"
++#include "ko-banjeol.h"
++#include "rules.h"
+
+ #include <stdbool.h>
+ #include <stdio.h>
+@@ -159,6 +161,10 @@ static void SpellCheck_FindCandidates(SpellCheckCtx *scCtx, Trie *t, const char
+     return;
+   }
+   while (TrieIterator_Next(it, &rstr, &slen, NULL, &score, NULL, &dist)) {
++    if (slen >= KO_PREFIX_LEN && rstr[0] == '+' && rstr[1] == 0x1e &&
++        scCtx->sctx->spec->rule && scCtx->sctx->spec->rule->lang_default == RS_LANG_KOREAN) {
++      continue;
++    }
+     char *res = runesToStr(rstr, slen, &candidateLen);
+     double score;
+     if ((score = SpellCheck_GetScore(scCtx, res, candidateLen, fieldMask)) != -1) {
 diff --git a/tests/cpptests/test_cpp_language.cpp b/tests/cpptests/test_cpp_language.cpp
 index ee7b6ec1b..39751803f 100644
 --- a/tests/cpptests/test_cpp_language.cpp

@@ -27,3 +27,16 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Additional attribution for the Banjeol ko-bundled.koa2 dictionary
+
+National Institute of Korean Language (국립국어원), Standard Korean Language
+Dictionary (표준국어대사전), source snapshot 2026-06-05, via spellcheck-ko
+https://github.com/spellcheck-ko/korean-dict-nikl/tree/42c0d01889f34536e9cf94fe57f62bd2055b1bde/stdict
+https://kdict.korean.go.kr/info/copyright
+CC BY-SA 2.0 KR https://creativecommons.org/licenses/by-sa/2.0/kr/
+
+Banjeol selected headwords, merged spellings, generated inflected search
+forms and incorporated the lightweight mapping. Conversation frequency
+reference used during selection: KsponSpeech via PThi35
+https://huggingface.co/datasets/PThi35/KsponSpeech/tree/e18ad79810ced5584143b138564adaec8b8f0f26/data
